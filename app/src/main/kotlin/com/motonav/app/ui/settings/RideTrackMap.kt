@@ -63,7 +63,7 @@ import kotlin.math.roundToInt
 internal class RideMapPreview(
     val progress: Float? = null,
     val playing: Boolean = false,
-    val map: @Composable (List<List<GeoPoint>>, GeoPoint?, Modifier) -> Unit,
+    val map: @Composable (List<List<GeoPoint>>, RideReplayPose?, Modifier) -> Unit,
 )
 
 internal val LocalRideMapPreview = staticCompositionLocalOf<RideMapPreview?> { null }
@@ -108,9 +108,9 @@ internal fun RideTrackMap(tracks: List<List<GeoPoint>>, distanceM: Double) {
                 Text("這筆紀錄沒有軌跡", color = RacingColors.TextSecondary)
             }
         } else {
-            val position = if (showReplay) replay.position(visibleProgress) else null
-            if (preview != null) preview.map(segments, position, mapModifier)
-            else RideGoogleMap(segments, points, position, mapModifier)
+            val pose = if (showReplay) replay.pose(visibleProgress) else null
+            if (preview != null) preview.map(segments, pose, mapModifier)
+            else RideGoogleMap(segments, points, pose, mapModifier)
             Text("綠點為起點，紅點為終點", color = RacingColors.TextSecondary,
                 style = MaterialTheme.typography.bodySmall)
         }
@@ -147,7 +147,7 @@ internal fun RideTrackMap(tracks: List<List<GeoPoint>>, distanceM: Double) {
 private fun RideGoogleMap(
     tracks: List<List<GeoPoint>>,
     points: List<GeoPoint>,
-    position: GeoPoint?,
+    pose: RideReplayPose?,
     modifier: Modifier,
 ) {
     val context = LocalContext.current
@@ -220,20 +220,21 @@ private fun RideGoogleMap(
         })
     }
 
-    LaunchedEffect(map, tracks, position) {
+    LaunchedEffect(map, tracks, pose) {
         val googleMap = map ?: return@LaunchedEffect
-        if (position == null) {
+        if (pose == null) {
             bike?.remove()
             bike = null
         } else {
-            val location = position.toLatLng()
+            val location = pose.point.toLatLng()
             val marker = bike
             if (marker != null) {
                 marker.position = location
+                marker.rotation = pose.bearingDeg
             } else {
                 val image = VehicleIconRenderer(context).render(VehicleIconPreferences(), darkMode = true)
                 bike = googleMap.addMarker(MarkerOptions().position(location).anchor(0.5f, 0.5f)
-                    .zIndex(4f).icon(BitmapDescriptorFactory.fromBitmap(image)))
+                    .flat(true).rotation(pose.bearingDeg).zIndex(4f).icon(BitmapDescriptorFactory.fromBitmap(image)))
             }
         }
     }

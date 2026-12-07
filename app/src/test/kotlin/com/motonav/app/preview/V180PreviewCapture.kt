@@ -27,6 +27,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import com.motonav.app.BuildConfig
@@ -54,6 +55,7 @@ import com.motonav.app.ui.settings.RideDayDetailContent
 import com.motonav.app.ui.settings.RideLogDetailContent
 import com.motonav.app.ui.settings.RideLogListContent
 import com.motonav.app.ui.settings.RideMapPreview
+import com.motonav.app.ui.settings.RideReplayPose
 import com.motonav.app.ui.settings.SettingsContent
 import com.motonav.app.ui.settings.SettingsScaffold
 import com.motonav.app.ui.theme.MotoNavRacingTheme
@@ -62,6 +64,7 @@ import java.io.File
 import java.time.Duration
 import java.time.LocalDateTime
 import java.time.ZoneId
+import kotlin.math.cos
 import kotlin.math.sin
 import org.junit.Assume.assumeTrue
 import org.junit.Test
@@ -188,6 +191,27 @@ class V180PreviewCapture {
         }
     }
 
+    private val headingRide = rides.first().copy(track = listOf(
+        GeoPoint(24.1010, 120.6500),
+        GeoPoint(24.1010, 120.6510),
+        GeoPoint(24.1020, 120.6518),
+        GeoPoint(24.1028, 120.6523),
+    ))
+
+    @Test
+    fun replayHeadingEast() = capture("phone-replay-heading-east.png", progress = 0.16f, playing = true) {
+        SettingsScaffold(title = "單程騎乘明細", onBack = {}) {
+            RideLogDetailContent(headingRide, zone, onDelete = {})
+        }
+    }
+
+    @Test
+    fun replayHeadingTurn() = capture("phone-replay-heading-turn.png", progress = 0.34f, playing = true) {
+        SettingsScaffold(title = "單程騎乘明細", onBack = {}) {
+            RideLogDetailContent(headingRide, zone, onDelete = {})
+        }
+    }
+
     @Test
     fun googleKeySetup() = captureGoogleKey("phone-google-key-setup.png", validation = null)
 
@@ -287,7 +311,7 @@ class V180PreviewCapture {
 }
 
 @Composable
-private fun SimulatedRideMap(tracks: List<List<GeoPoint>>, bike: GeoPoint?, modifier: Modifier) {
+private fun SimulatedRideMap(tracks: List<List<GeoPoint>>, bike: RideReplayPose?, modifier: Modifier) {
     val points = tracks.flatten()
     val context = LocalContext.current
     val icon = remember(context) {
@@ -300,9 +324,15 @@ private fun SimulatedRideMap(tracks: List<List<GeoPoint>>, bike: GeoPoint?, modi
             val minLng = points.minOf { it.lng }
             val maxLng = points.maxOf { it.lng }
             val margin = 32.dp.toPx()
+            val centerLat = (minLat + maxLat) / 2
+            val centerLng = (minLng + maxLng) / 2
+            val longitudeScale = cos(Math.toRadians(centerLat))
+            val spanX = ((maxLng - minLng) * longitudeScale).coerceAtLeast(1e-9)
+            val spanY = (maxLat - minLat).coerceAtLeast(1e-9)
+            val scale = minOf((size.width - 2 * margin) / spanX, (size.height - 2 * margin) / spanY)
             fun project(point: GeoPoint) = Offset(
-                margin + ((point.lng - minLng) / (maxLng - minLng).coerceAtLeast(1e-9)).toFloat() * (size.width - 2 * margin),
-                margin + ((maxLat - point.lat) / (maxLat - minLat).coerceAtLeast(1e-9)).toFloat() * (size.height - 2 * margin),
+                size.width / 2 + ((point.lng - centerLng) * longitudeScale * scale).toFloat(),
+                size.height / 2 - ((point.lat - centerLat) * scale).toFloat(),
             )
 
             drawOval(Color(0xFF1D332F), Offset(0f, size.height * 0.30f),
@@ -336,8 +366,10 @@ private fun SimulatedRideMap(tracks: List<List<GeoPoint>>, bike: GeoPoint?, modi
                 drawCircle(RacingColors.RacingRed, 5.dp.toPx(), mapped.last())
             }
             bike?.let {
-                val p = project(it)
-                drawImage(icon, topLeft = Offset(p.x - icon.width / 2f, p.y - icon.height / 2f))
+                val p = project(it.point)
+                rotate(it.bearingDeg, pivot = p) {
+                    drawImage(icon, topLeft = Offset(p.x - icon.width / 2f, p.y - icon.height / 2f))
+                }
             }
         }
         Text("模擬底圖", Modifier.align(Alignment.BottomEnd).padding(6.dp), color = RacingColors.TextPrimary,
