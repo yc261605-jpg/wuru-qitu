@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- v1.5.0：深色賽車碳纖底，冷啟動視窗／系統列與 App 底色一致，消除白閃 -->
+    <style name="Theme.MotoNav" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@color/racing_carbon_void</item>
+        <item name="android:statusBarColor">@color/racing_carbon_void</item>
+        <item name="android:navigationBarColor">@color/racing_carbon_void</item>
+    </style>
+</resources>

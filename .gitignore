@@ -1,0 +1,30 @@
+# Local config & secrets (never commit)
+local.properties
+keystore.properties
+*.jks
+*.keystore
+
+# Gradle & Build outputs
+.gradle/
+build/
+**/build/
+captures/
+.cxx/
+
+# 打包輸出（簽章 APK 與 sha256sums.txt）
+dist/
+
+# IDE files
+.idea/
+*.iml
+*.ipr
+*.iws
+.navigation/
+.externalNativeBuild/
+
+# OS files
+.DS_Store
+Thumbs.db
+*.log
+*.apk
+*.aab

@@ -1,0 +1,21 @@
+誤入騎圖 使用條款｜本機審查稿
+
+誤入騎圖 提供機車路線、定位導航與測速提醒。騎乘時請保持注意力，遵循現場號誌、路面標線、交通法規與實際路況。路線、速限、測速點、預估時間均可能與現況不同。請自行判斷能否行駛，並負責行程沿途費用。
+
+本 App 包含 Google Maps 功能與內容。使用該功能與內容須遵循現行 Google Maps／Google 地球附加服務條款與 Google 隱私權政策：
+https://maps.google.com/help/terms_maps/
+https://policies.google.com/privacy
+
+navsdk 變體使用 Google Navigation SDK。第一次開啟 App 時依 SDK 流程顯示其使用條款；同意後才會初始化導航，拒絕則手機與車機都不會開始導航，下次開啟 App 會再次詢問。網路服務可用性與適用合約須依實際 Google Cloud 專案確認。測速政府資料與第三方元件的授權列在 App 的「資料來源與授權」。
+
+聯絡信箱：ruic7899@gmail.com
+生效日：待定
+政策網址：待定
+
+本文件供本機審查。發布前須補齊營運主體、日期與對外政策網址。
+
+程式授權
+本程式依 MIT 授權開放原始碼，詳見 LICENSE。
+
+自備 Google API 金鑰
+公開版須使用自己的 Google API 金鑰。金鑰加密存於裝置，Google Cloud 服務的用量及費用由你的 Google 帳戶負擔。

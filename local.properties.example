@@ -1,0 +1,20 @@
+# 複製本檔為 local.properties（已列於 .gitignore，不會進入 Git）
+# Android SDK 路徑（依本機實際路徑填寫）
+sdk.dir=C\:\\Users\\<YourUser>\\AppData\\Local\\Android\\Sdk
+
+# 公開導航版請在 App 設定頁輸入自己的 Google API 金鑰。
+
+# === 固定簽章（選填；發布遠端更新 APK 必填，確保跨機覆蓋安裝不衝突） ===
+# 一次性建立金鑰（放在專案目錄外，並離線備份金鑰檔與密碼）：
+#   mkdir C:\Users\<你的帳號>\.motonav-keys
+#   keytool -genkeypair -v -keystore C:\Users\<你的帳號>\.motonav-keys\motonav-release.jks -alias motonav -keyalg RSA -keysize 2048 -validity 10000
+# 以 keytool -list -v -keystore ... 取得 SHA-1，加入 Google Cloud 金鑰的 Android 應用程式限制清單
+# 手機上若裝的是 debug 簽章版本，第一次改裝個人簽章 APK 需先解除安裝一次
+# 路徑格式範例：SIGNING_STORE_FILE=C\:\\Users\\<你的帳號>\\.motonav-keys\\motonav-release.jks
+SIGNING_STORE_FILE=
+SIGNING_STORE_PASSWORD=
+SIGNING_KEY_ALIAS=
+SIGNING_KEY_PASSWORD=
+
+# 公開版備案變體的底圖專用金鑰。請限制為 Maps SDK for Android 與公開版套件和簽章。
+PUBLIC_MAPS_DISPLAY_KEY=

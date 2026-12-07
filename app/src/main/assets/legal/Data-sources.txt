@@ -1,0 +1,77 @@
+誤入騎圖 資料來源與授權
+
+資料提供機關為內政部警政署。以下開放資料依「政府資料開放授權條款－第 1 版」提供，誤入騎圖 會解析、正規化、合併去重並用於測速提醒。
+授權全文：https://data.gov.tw/license
+
+7320｜測速執法設置點
+資料頁：https://data.gov.tw/dataset/7320
+APK 內建種子所記錄的來源詮釋資料異動時間為 2026-12-02 15:05:19（台灣時間）。
+往後的下載版本請以 App 顯示的官方異動時間或 CSV 指紋辨識。
+
+13940｜國道公路固定式測速照相地點
+資料頁：https://data.gov.tw/dataset/13940
+來源詮釋資料的查證時間點所列版本為 2026-07-22 15:10（台灣時間，檔名日期 2026-07-20）。此為資料來源參考版本，APK 不預載此份國道資料。成功下載後，App 顯示裝置上實際使用版本。
+
+區間測速長度查核（2026-12-04，台灣時間）
+
+7320 提供點位、方向、速限及地址。地址若含起訖里程，App 以里程差估算。以下 11 處另有 App 內建參考值，供行車提醒。數值單位為公尺。實際管制以現場標誌及主管機關公告為準。
+
+新竹｜台15線鳳鼻隧道，南北雙向
+App 2,250。新竹縣政府警察局 2022 年啟用公告載南北兩向偵測長度約 2,200。
+https://www.hchpb.gov.tw/Tw/Common/Print?SiteID=6d0e3b6b-4623-45b4-ba6e-395e3b79eae0&filter=0EC3F79A-710D-4986-A51B-D9AA24862C8C&id=FE9F1DB9-7894-4A2A-8413-E128FF3472B0&type=1
+
+花蓮｜蘇花改中仁隧道，南北雙向各兩段
+App 單一參考值 2,350。花蓮縣警察局表列（114 年舉發數）：
+北向 151K+434 → 149K+066 為 2,368，153K+718 → 151K+434 為 2,284。
+南向 149K+257 → 151K+756 為 2,499，151K+756 → 153K+987 為 2,231。
+https://csa.hl.gov.tw/opendata/News_Content.aspx?n=26003&s=167476&sms=22629
+
+花蓮｜蘇花改仁水隧道，南北雙向
+App 2,770。花蓮縣警察局同表載北向 157K+888 → 155K+122 為 2,766，南向 155K+207 → 157K+976 為 2,769。
+https://csa.hl.gov.tw/opendata/News_Content.aspx?n=26003&s=167476&sms=22629
+
+基隆｜台62甲線3號隧道出口至東海街出口，北向
+App 3,280。基隆市警察局 2026-01-30 清單確認起訖與方向。表內未列偵測長度，內建值的原始量測依據待確認。
+https://www.traffic.police.ntpc.gov.tw/dl-40908-b3448461-7352-4ac5-985d-f92a323a4be1.html#page=1
+
+臺北｜自強隧道與辛亥隧道，均為南北雙向
+App 自強隧道 900、辛亥隧道 550。臺北市警察局資料列區間執法位置與方向。2026-03-10 版資料未列各向偵測距離，兩個內建值的原始量測依據待確認。
+https://data.gov.taipei/dataset/detail?id=745b8808-061f-4f5b-9a62-da1590c049a9
+https://td.police.gov.taipei/cp.aspx?n=6FEDE1F9DBFD656E
+
+高雄｜鳥松區松藝路段，南北雙向
+App 1,300。高雄市政府警察局名單（2026-12-04 查閱）載北往南（往圓山路）1,307.7，南往北（往八德南路）1,298.9。
+https://kcpd.kcg.gov.tw/cp.aspx?Create=1&n=693052840FE00C08&s=3F6BDD81CEB67278
+
+新北｜新店環河路中央路至白馬寺，雙向
+App 往碧潭 1,293、往臺北 1,138。新北市政府警察局 2024-05-10 修訂表載往碧潭 1,293.1、往臺北 1,138.6。
+https://www.xizhi.police.ntpc.gov.tw/dl-32661-4a952653-f293-4e4a-a451-79b04d76a565.html#page=8
+
+臺中｜向上路六段中興路口至自立路口，東往西
+App 1,700。臺中市政府 2019-12-31 公告指出下坡路段約 2,000，並列兩個監測區間。公告未列各段偵測距離，內建值的原始量測依據待確認。
+https://www.taichung.gov.tw/1442927/post
+
+桃園｜龜山萬壽路一段，東萬壽路309巷至萬壽路一段1275巷，雙向
+App 西南向（程式註記往桃園）1,300，東北向（往迴龍）1,200。桃園市政府警察局交通警察大隊 2022 年（111 年）表列往龜山 1,145.06、往迴龍 1,237.44。2025-04-11 更新表以南向 18.9K 至 20K、北向 18.8K 至 20K 標記區間，表列距離相同。
+https://www.yonghe.police.ntpc.gov.tw/dl-25153-fc01116a-7901-4d53-96c4-03225f8d6556.html#page=5
+https://traffic2.tyhp.gov.tw/uploads/files/tech/%E6%A1%83%E5%9C%92%E5%B8%82%E6%94%BF%E5%BA%9C%E8%AD%A6%E5%AF%9F%E5%B1%80%E4%BA%A4%E9%80%9A%E8%AD%A6%E5%AF%9F%E5%A4%A7%E9%9A%8A%E7%A7%91%E6%8A%80%E5%9F%B7%E6%B3%95%E8%A8%AD%E5%82%99%E8%A8%AD%E7%BD%AE%E5%8F%8A%E7%A7%BB%E5%8B%95%E5%BC%8F%E5%9C%B0%E9%BB%9E%E4%B8%80%E8%A6%BD%E8%A1%A8-1140411%E6%9B%B4%E6%96%B0.pdf#page=4
+
+桃園｜龜山青山路二段，青山路一段200號至青山路二段文青路，雙向
+App 西南向（往龜山）1,550，東北向（程式註記往新莊）1,750。2022 年表與 2025-04-11 更新表均列往龜山 1,545.92、往迴龍 1,700.75。桃園市 2026 年適用的開放資料可查設置點與方向，欄位未含偵測長度。
+https://www.yonghe.police.ntpc.gov.tw/dl-25153-fc01116a-7901-4d53-96c4-03225f8d6556.html#page=5
+https://traffic2.tyhp.gov.tw/uploads/files/tech/%E6%A1%83%E5%9C%92%E5%B8%82%E6%94%BF%E5%BA%9C%E8%AD%A6%E5%AF%9F%E5%B1%80%E4%BA%A4%E9%80%9A%E8%AD%A6%E5%AF%9F%E5%A4%A7%E9%9A%8A%E7%A7%91%E6%8A%80%E5%9F%B7%E6%B3%95%E8%A8%AD%E5%82%99%E8%A8%AD%E7%BD%AE%E5%8F%8A%E7%A7%BB%E5%8B%95%E5%BC%8F%E5%9C%B0%E9%BB%9E%E4%B8%80%E8%A6%BD%E8%A1%A8-1140411%E6%9B%B4%E6%96%B0.pdf#page=4
+https://odstag.tycg.gov.tw/datalist/ecd45ee5-4489-436b-bd08-7d4e4111c4a4
+
+Google Maps Platform 與第三方元件
+Google 地圖、地點、路線和導航適用 Google Maps Platform 服務條款。
+https://cloud.google.com/maps-platform/terms
+Google 的 Encoded Polyline Algorithm Format 是路線折線解碼的格式參考。測試引用該頁的範例字串與座標，沿用範例值作相容性測試。文件除另註外採 CC BY 4.0，程式碼範例採 Apache 2.0。
+https://developers.google.com/maps/documentation/utilities/polylinealgorithm
+https://creativecommons.org/licenses/by/4.0/
+https://www.apache.org/licenses/LICENSE-2.0
+第三方元件版本、上游來源及授權通知可從「資料來源與授權」主頁開啟。
+
+圖像權源
+紫碳與紅鈦車標、App 啟動圖示及其衍生尺寸沿用既有三張母圖，均為專案擁有者本人生成。著作人：LibraRay（專案擁有者本人創作）。權利已確認，可修改並隨 APK 與公開儲存庫散布。
+
+誤入騎圖 公開版的自有程式碼採 MIT 授權。政府資料與第三方元件依各自授權使用。

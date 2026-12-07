@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- v1.5.0：Adaptive Icon 底色（與 Logo 深色底無縫銜接） -->
+    <color name="ic_launcher_background">#020204</color>
+    <!-- v1.5.0：賽車碳纖深空底色（冷啟動視窗／狀態列／導覽列，消除白閃） -->
+    <color name="racing_carbon_void">#0B0D12</color>
+</resources>

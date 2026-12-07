@@ -1,0 +1,29 @@
+誤入騎圖
+Copyright (c) 2026 LibraRay
+自有程式碼依 MIT 授權，詳見 LICENSE。
+
+警政署開放資料依政府資料開放授權條款－第 1 版提供。
+授權條款：https://data.gov.tw/license
+
+- 內政部警政署「測速執法設置點」：https://data.gov.tw/dataset/7320
+  隨附 7320 種子 CSV，應用程式會解析並建立測速資料庫。
+- 內政部警政署「國道公路固定式測速照相地點」：https://data.gov.tw/dataset/13940
+  應用程式可下載並合併國道測速資料，測試資源包含原始資料。
+
+7320 內建種子記錄版本為 2026-12-02 15:05:19。13940 詮釋資料的查證版本為 2026-07-22 15:10，APK 下載後以本機顯示的來源版本為準。
+區間測速長度
+警政署 7320 提供點位與地址。各區間的方向、公告日期、官方距離與 App 參考值見 app/src/main/assets/legal/Data-sources.txt。
+
+Google Maps Platform 與第三方元件
+Google 的 Encoded Polyline Algorithm Format 是路線折線解碼的格式參考。測試引用該頁的範例字串與座標，沿用範例值作相容性測試。文件除另註外採 CC BY 4.0，程式碼範例採 Apache 2.0。
+https://developers.google.com/maps/documentation/utilities/polylinealgorithm
+https://creativecommons.org/licenses/by/4.0/
+https://www.apache.org/licenses/LICENSE-2.0
+Google 地圖、地點、路線和導航適用 Google Maps Platform 服務條款。
+https://cloud.google.com/maps-platform/terms
+固定版本的第三方來源與授權見 app/src/main/assets/legal/Source-access.txt。
+
+圖像權源
+紫碳與紅鈦車標、App 啟動圖示及其衍生尺寸沿用既有三張母圖，均為專案擁有者本人生成。著作人：LibraRay（專案擁有者本人創作）。權利已確認，可修改並隨 APK 與公開儲存庫散布。
+
+各變體的第三方授權與原始碼取得方式請見 app/src 下各變體的 assets/legal，APK 內亦可從「資料來源與授權」開啟。

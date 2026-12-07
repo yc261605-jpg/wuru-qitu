@@ -1,0 +1,32 @@
+第三方元件與來源取得
+
+依建置變體查看 dependency-inventory.txt 及 upstream 內的原始授權通知。元件版本來自 releaseRuntimeClasspath；AndroidX、JetBrains 等授權依個別元件的原文。
+
+OkHttp 5.3.2 的 Public Suffix List
+APK 中 assets/PublicSuffixDatabase.list 與 OkHttp 發版 commit 75b9c267744cdd2e8b222d247052748ff0954304 的 Android 資產逐位元相同。原始資料、產生程式與 NOTICE 可於同一版取得：
+https://github.com/square/okhttp/tree/75b9c267744cdd2e8b222d247052748ff0954304
+資料位於 okhttp/src/jvmTest/resources/okhttp3/internal/publicsuffix/public_suffix_list.dat。PSL 依 Mozilla Public License 2.0；最新上游資料另見 https://publicsuffix.org/list/。Guava 所用的衍生 PSL 亦適用其上游通知，Guava 程式碼依各自授權。
+
+Android desugar 2.1.5
+APK 包含 AGP 與 D8/L8 自 desugar_jdk_libs_nio 2.1.5 產生的 j$ 類別。用於 2.1.5 的上游公開來源版本：
+https://github.com/google/desugar_jdk_libs/tree/73170c345e6a762fc6a1f0301bb15218850023ef
+下載固定版本的原始碼與上游建置檔：
+https://github.com/google/desugar_jdk_libs/archive/73170c345e6a762fc6a1f0301bb15218850023ef.tar.gz
+也可 clone 該上游儲存庫並 checkout 同一 commit。參考該版本 UPDATING.md 的 Bazel 發行建置說明（bazel build maven_release）及倉庫內的建置檔取得 JDK 11 NIO 來源與設定；確認 VERSION_JDK11_NIO.txt 與 DEPENDENCIES_JDK11_NIO.txt 均指向 2.1.5。
+此 APK 使用 com.android.tools:desugar_jdk_libs_nio:2.1.5 及對應的 desugar_jdk_libs_configuration_nio:2.1.5，透過專案 Gradle Wrapper 和 Android Gradle Plugin 9.5.3 的 D8/L8 產生 j$ 類別。專案的 gradle/libs.versions.toml 與模組建置檔記錄版本與 core library desugaring 設定。
+
+TODO：發布者聯絡方式（待確認）。
+TODO：生效日（待確認）。
+TODO：政策網址（待確認）。
+
+主要授權為 GPLv2 加適用檔案所載 Classpath Exception；建置用 configuration_nio 另有 BSD-3-Clause。上游授權、例外及其他授權資訊列在 upstream。公開分發前須驗證可取得與實際二進位對應的完整原始碼及建置資料，並依適用條款安排下載或有效書面提供。此本機說明不構成發布方的原始碼提供承諾。
+
+Google 二進位 SDK 依各自服務條款或 Android SDK License 使用。它們內附的第三方授權以 SDK 原始通知為準。navsdk 另包含對應版本 Chromium Cronet 通知。專有 SDK 的服務權限與第三方開源授權分開。
+
+Google Encoded Polyline 格式與測試資料
+Google 的 Encoded Polyline Algorithm Format 是路線折線解碼的格式參考。測試引用該頁的範例字串與座標，沿用範例值作相容性測試。文件除另註外採 CC BY 4.0，程式碼範例採 Apache 2.0。
+https://developers.google.com/maps/documentation/utilities/polylinealgorithm
+https://creativecommons.org/licenses/by/4.0/
+https://www.apache.org/licenses/LICENSE-2.0
+Google 地圖、地點、路線和導航適用 Google Maps Platform 服務條款。
+https://cloud.google.com/maps-platform/terms
