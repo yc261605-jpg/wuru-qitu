@@ -54,8 +54,8 @@ android {
         applicationId = "com.motonav.app"
         minSdk = libs.versions.minSdk.get().toInt()
         targetSdk = libs.versions.targetSdk.get().toInt()
-        versionCode = versionCodeOverride ?: 16
-        versionName = versionNameOverride ?: "1.8.0"
+        versionCode = versionCodeOverride ?: 17
+        versionName = versionNameOverride ?: "1.9.0"
 
         buildConfigField("boolean", "IS_PUBLIC_EDITION", publicEdition.toString())
         buildConfigField("boolean", "IS_FEEDBACK_ENABLED", publicEdition.toString())
@@ -143,6 +143,11 @@ dependencies {
         exclude(group = "com.google.android.gms", module = "play-services-maps")
     }
     "fallbackImplementation"(project(":engine:fallback"))
+
+    "navsdkImplementation"(libs.google.navigation.sdk) {
+        exclude(group = "com.google.android.gms", module = "play-services-maps")
+    }
+    "fallbackImplementation"(libs.google.play.services.maps)
 
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.lifecycle.runtime.ktx)

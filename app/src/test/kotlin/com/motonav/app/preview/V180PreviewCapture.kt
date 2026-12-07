@@ -7,8 +7,10 @@ import android.os.Looper
 import android.view.View
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.compose.foundation.Canvas as ComposeCanvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -16,7 +18,16 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import com.motonav.app.BuildConfig
 import com.motonav.app.core.model.ActiveCameraAlert
@@ -30,19 +41,28 @@ import com.motonav.app.core.model.RideKind
 import com.motonav.app.core.model.RideLogMode
 import com.motonav.app.core.model.RideRecord
 import com.motonav.app.core.model.SpeedCamera
+import com.motonav.app.core.model.VehicleIconPreferences
+import com.motonav.app.core.navapi.VehicleIconRenderer
+import com.motonav.app.security.GoogleKeyValidation
 import com.motonav.app.ui.hud.ShieldCameraAlertCard
 import com.motonav.app.ui.nav.CompactShieldCountdownBanner
 import com.motonav.app.ui.settings.FeedbackDialog
 import com.motonav.app.ui.settings.GoogleKeyContent
+import com.motonav.app.ui.settings.LocalRideMapPreview
 import com.motonav.app.ui.settings.NavigationSdkKeyFailure
-import com.motonav.app.security.GoogleKeyValidation
 import com.motonav.app.ui.settings.RideDayDetailContent
 import com.motonav.app.ui.settings.RideLogDetailContent
 import com.motonav.app.ui.settings.RideLogListContent
+import com.motonav.app.ui.settings.RideMapPreview
 import com.motonav.app.ui.settings.SettingsContent
 import com.motonav.app.ui.settings.SettingsScaffold
 import com.motonav.app.ui.theme.MotoNavRacingTheme
 import com.motonav.app.ui.theme.RacingColors
+import java.io.File
+import java.time.Duration
+import java.time.LocalDateTime
+import java.time.ZoneId
+import kotlin.math.sin
 import org.junit.Assume.assumeTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -52,11 +72,6 @@ import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import org.robolectric.shadows.ShadowDialog
-import java.io.File
-import java.time.LocalDateTime
-import java.time.ZoneId
-import java.time.Duration
-import kotlin.math.sin
 
 /**
  * v1.8.0：預覽截圖（只在 -Pmotonav.previewDir 指定資料夾時輸出 PNG，平常略過）。
@@ -70,11 +85,21 @@ class V180PreviewCapture {
     private val outDir = System.getProperty("motonav.previewDir")?.let(::File)
     private val zone = ZoneId.of("Asia/Taipei")
 
-    private fun capture(name: String, content: @Composable () -> Unit) {
+    private fun capture(
+        name: String,
+        progress: Float? = null,
+        playing: Boolean = false,
+        content: @Composable () -> Unit,
+    ) {
         assumeTrue(outDir != null)
         val controller = Robolectric.buildActivity(ComponentActivity::class.java).setup()
         val activity = controller.get()
-        activity.setContent { MotoNavRacingTheme(content) }
+        activity.setContent {
+            val mapPreview = RideMapPreview(progress, playing, ::SimulatedRideMap)
+            CompositionLocalProvider(LocalRideMapPreview provides mapPreview) {
+                MotoNavRacingTheme(content)
+            }
+        }
         repeat(5) { shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(100)) }
         val root: View = activity.window.decorView
         val bitmap = Bitmap.createBitmap(root.width, root.height, Bitmap.Config.ARGB_8888)
@@ -146,6 +171,20 @@ class V180PreviewCapture {
     fun rideDayDetail() = capture("phone-ridelog-day-detail.png") {
         SettingsScaffold(title = "單日騎乘明細", onBack = {}) {
             RideDayDetailContent(RideDay.group(rides, zone).first())
+        }
+    }
+
+    @Test
+    fun rideDayReplay() = capture("phone-ridelog-day-replay.png", progress = 0.35f, playing = true) {
+        SettingsScaffold(title = "單日騎乘明細", onBack = {}) {
+            RideDayDetailContent(RideDay.group(rides, zone).first())
+        }
+    }
+
+    @Test
+    fun rideTripPaused() = capture("phone-ridelog-trip-paused.png", progress = 0.46f) {
+        SettingsScaffold(title = "單程騎乘明細", onBack = {}) {
+            RideLogDetailContent(rides.first(), zone, onDelete = {})
         }
     }
 
@@ -244,5 +283,64 @@ class V180PreviewCapture {
                 ShieldCameraAlertCard(alert(false), darkMode = true, modifier = Modifier.fillMaxWidth())
             }
         }
+    }
+}
+
+@Composable
+private fun SimulatedRideMap(tracks: List<List<GeoPoint>>, bike: GeoPoint?, modifier: Modifier) {
+    val points = tracks.flatten()
+    val context = LocalContext.current
+    val icon = remember(context) {
+        VehicleIconRenderer(context).render(VehicleIconPreferences(), darkMode = true).asImageBitmap()
+    }
+    Box(modifier.clipToBounds().background(Color(0xFF17252E))) {
+        ComposeCanvas(Modifier.matchParentSize()) {
+            val minLat = points.minOf { it.lat }
+            val maxLat = points.maxOf { it.lat }
+            val minLng = points.minOf { it.lng }
+            val maxLng = points.maxOf { it.lng }
+            val margin = 32.dp.toPx()
+            fun project(point: GeoPoint) = Offset(
+                margin + ((point.lng - minLng) / (maxLng - minLng).coerceAtLeast(1e-9)).toFloat() * (size.width - 2 * margin),
+                margin + ((maxLat - point.lat) / (maxLat - minLat).coerceAtLeast(1e-9)).toFloat() * (size.height - 2 * margin),
+            )
+
+            drawOval(Color(0xFF1D332F), Offset(0f, size.height * 0.30f),
+                androidx.compose.ui.geometry.Size(size.width * 0.43f, size.height * 0.53f))
+            for (i in 0..12) {
+                val x = i * size.width / 12
+                drawLine(Color(0xFF283B47), Offset(x - size.width * 0.16f, 0f),
+                    Offset(x + size.width * 0.12f, size.height), 1.7.dp.toPx())
+            }
+            for (i in 0..9) {
+                val y = i * size.height / 9
+                drawLine(Color(0xFF2B3E4A), Offset(0f, y + size.height * 0.08f),
+                    Offset(size.width, y - size.height * 0.10f), 2.dp.toPx())
+            }
+            drawLine(Color(0xFF465868), Offset(0f, size.height * 0.77f),
+                Offset(size.width, size.height * 0.59f), 5.dp.toPx())
+            val label = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+                color = android.graphics.Color.rgb(158, 178, 192)
+                textSize = 11.dp.toPx()
+            }
+            drawContext.canvas.nativeCanvas.drawText("環河路", size.width * 0.72f, size.height * 0.61f, label)
+            drawContext.canvas.nativeCanvas.drawText("中央公園", size.width * 0.05f, size.height * 0.44f, label)
+            tracks.forEach { track ->
+                val mapped = track.map(::project)
+                mapped.zipWithNext { from, to ->
+                    drawLine(RacingColors.ElectricCyan, from, to, 4.dp.toPx())
+                }
+                drawCircle(Color.White, 7.dp.toPx(), mapped.first())
+                drawCircle(RacingColors.SafeEmerald, 5.dp.toPx(), mapped.first())
+                drawCircle(Color.White, 7.dp.toPx(), mapped.last())
+                drawCircle(RacingColors.RacingRed, 5.dp.toPx(), mapped.last())
+            }
+            bike?.let {
+                val p = project(it)
+                drawImage(icon, topLeft = Offset(p.x - icon.width / 2f, p.y - icon.height / 2f))
+            }
+        }
+        Text("模擬底圖", Modifier.align(Alignment.BottomEnd).padding(6.dp), color = RacingColors.TextPrimary,
+            style = androidx.compose.material3.MaterialTheme.typography.labelSmall)
     }
 }

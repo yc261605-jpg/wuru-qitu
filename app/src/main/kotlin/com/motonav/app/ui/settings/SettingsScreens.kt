@@ -3,8 +3,6 @@ package com.motonav.app.ui.settings
 import android.app.Activity
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -12,7 +10,6 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -55,19 +52,12 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.StrokeJoin
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.motonav.app.BuildConfig
 import com.motonav.app.core.model.AudioAlertPreferences
-import com.motonav.app.core.model.GeoPoint
 import com.motonav.app.core.model.RideDay
 import com.motonav.app.core.model.RideLogMode
 import com.motonav.app.core.model.RideLogRetention
@@ -81,7 +71,6 @@ import java.time.LocalDate
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
-import kotlin.math.cos
 import kotlin.math.roundToInt
 
 /** v1.8.0：設定頁內的子畫面 */
@@ -593,12 +582,7 @@ fun RideLogDetailContent(
             fontWeight = FontWeight.Bold,
         )
         RacingCarbonCard(modifier = Modifier.fillMaxWidth(), contentPadding = PaddingValues(8.dp)) {
-            RideRouteCanvas(
-                track = record.track,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .aspectRatio(1.2f),
-            )
+            RideTrackMap(listOf(record.track), record.distanceM)
         }
         RacingCarbonCard(modifier = Modifier.fillMaxWidth(), contentPadding = PaddingValues(16.dp)) {
             StatRow(
@@ -669,9 +653,8 @@ internal fun RideDayDetailContent(day: RideDay) {
             style = MaterialTheme.typography.titleMedium,
         )
         RacingCarbonCard(modifier = Modifier.fillMaxWidth(), contentPadding = PaddingValues(8.dp)) {
-            RideTracksCanvas(day.rides.map { it.track }, Modifier.fillMaxWidth().aspectRatio(1.2f))
+            RideTrackMap(day.rides.map { it.track }, day.distanceM)
         }
-        Text("綠點為起點，紅點為終點", color = RacingColors.TextSecondary)
         RacingCarbonCard(modifier = Modifier.fillMaxWidth(), contentPadding = PaddingValues(14.dp)) {
             StatRow("總距離" to RideFormat.km(day.distanceM / 1000.0), "總騎乘時間" to RideFormat.duration(day.durationMs))
             Spacer(Modifier.height(14.dp))
@@ -697,68 +680,6 @@ private fun StatRow(vararg stats: Pair<String, String>) {
                     maxLines = 1,
                 )
             }
-        }
-    }
-}
-
-/**
- * 路線簡圖：以等距投影把軌跡畫在畫布上（不呼叫地圖 API，離線也能看），起點綠點、終點紅點。
- */
-@Composable
-fun RideRouteCanvas(track: List<GeoPoint>, modifier: Modifier = Modifier) {
-    RideTracksCanvas(listOf(track).filter { it.size >= 2 }, modifier)
-}
-
-@Composable
-private fun RideTracksCanvas(tracks: List<List<GeoPoint>>, modifier: Modifier) {
-    val segments = remember(tracks) { tracks.filter { it.isNotEmpty() } }
-    val points = remember(segments) { segments.flatten() }
-    Box(
-        modifier = modifier.background(Color(0xFF0E141E)),
-        contentAlignment = Alignment.Center,
-    ) {
-        if (points.isEmpty()) {
-            Text("軌跡點不足，無法繪製路線", color = RacingColors.TextSecondary, style = MaterialTheme.typography.bodySmall)
-            return@Box
-        }
-        Canvas(modifier = Modifier.fillMaxSize().padding(16.dp)) {
-            val allPoints = RideRouteProjection.project(points, size.width, size.height)
-            var offset = 0
-            segments.forEach { segment ->
-                val projected = allPoints.subList(offset, offset + segment.size)
-                offset += segment.size
-                val path = Path().apply {
-                    projected.forEachIndexed { i, p -> if (i == 0) moveTo(p.x, p.y) else lineTo(p.x, p.y) }
-                }
-                drawPath(path, RacingColors.ElectricCyan.copy(alpha = 0.25f), style = Stroke(width = 10.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round))
-                drawPath(path, RacingColors.ElectricCyan, style = Stroke(width = 4.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round))
-                drawCircle(Color.White, radius = 8.dp.toPx(), center = projected.first())
-                drawCircle(RacingColors.SafeEmerald, radius = 6.dp.toPx(), center = projected.first())
-                drawCircle(Color.White, radius = 8.dp.toPx(), center = projected.last())
-                drawCircle(RacingColors.RacingRed, radius = if (projected.first() == projected.last()) 3.dp.toPx() else 6.dp.toPx(), center = projected.last())
-            }
-        }
-    }
-}
-
-/** 軌跡經緯度 → 畫布座標（北方朝上、等比縮放置中） */
-internal object RideRouteProjection {
-    fun project(track: List<GeoPoint>, width: Float, height: Float): List<Offset> {
-        val minLat = track.minOf { it.lat }
-        val maxLat = track.maxOf { it.lat }
-        val minLng = track.minOf { it.lng }
-        val maxLng = track.maxOf { it.lng }
-        val cosLat = cos(Math.toRadians((minLat + maxLat) / 2))
-        val spanX = ((maxLng - minLng) * cosLat).coerceAtLeast(1e-9)
-        val spanY = (maxLat - minLat).coerceAtLeast(1e-9)
-        val scale = minOf(width / spanX, height / spanY)
-        val offX = (width - spanX * scale) / 2
-        val offY = (height - spanY * scale) / 2
-        return track.map { p ->
-            Offset(
-                x = (offX + (p.lng - minLng) * cosLat * scale).toFloat(),
-                y = (offY + (maxLat - p.lat) * scale).toFloat(),
-            )
         }
     }
 }
