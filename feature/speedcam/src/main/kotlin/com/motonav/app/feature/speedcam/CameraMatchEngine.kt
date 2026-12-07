@@ -43,6 +43,7 @@ class CameraMatchEngine(
         var lastStepBucketM: Int = Int.MAX_VALUE,
         var lastOverspeedBeepAtMs: Long = Long.MIN_VALUE,
         var cameraSnapshot: SpeedCamera? = null,
+        var hasWarnedOverspeed: Boolean = false,
     )
 
     private val states = LinkedHashMap<Long, TrackState>()
@@ -93,6 +94,22 @@ class CameraMatchEngine(
         return events
     }
 
+    @Synchronized
+    fun retainRouteCameras(route: CameraRoadMatcher, point: GeoPoint?): List<AlertEvent> {
+        val vehicle = point?.let(route::project)
+        val validIds = states.values.mapNotNull { track ->
+            val camera = track.cameraSnapshot ?: return@mapNotNull null
+            val projection = route.project(camera.point) ?: return@mapNotNull null
+            camera.id.takeIf {
+                projection.offsetM <= CameraRoadMatcher.ROAD_OFFSET_M &&
+                    matchesCameraDirection(camera, projection.heading) &&
+                    (vehicle == null || projection.distanceAlongM >= vehicle.distanceAlongM -
+                        CameraRoadMatcher.PASS_ALLOWANCE_M)
+            }
+        }.toSet()
+        return retainOnly(validIds)
+    }
+
     /**
      * 以新版本相機刷新當前提醒，沿用警戒階段和倒數進度。
      * 速限變動時清除舊速限累積的超速樣本，等待真實定位才判定新一輪超速。
@@ -124,6 +141,8 @@ class CameraMatchEngine(
     fun evaluate(
         fix: GeoFix,
         nearbyCameras: List<SpeedCamera>,
+        route: CameraRoadMatcher? = null,
+        matchCruiseRoad: Boolean = false,
     ): EvaluationResult {
         val speedKmh = (fix.speedMps?.toDouble() ?: 0.0) * 3.6
         val isLowSpeed = speedKmh < config.lowSpeedThresholdKmh
@@ -131,6 +150,7 @@ class CameraMatchEngine(
         val effectiveHeading = updateEffectiveHeading(fix, isLowSpeed)
         val events = mutableListOf<AlertEvent>()
 
+        val vehicleProjection = route?.project(fix.point)
         val cameraById = nearbyCameras.associateBy { it.id }
 
         // 先處理已追蹤中但已不在周圍查詢結果的測速點（代表已遠離 > 1km）
@@ -177,7 +197,18 @@ class CameraMatchEngine(
             } else {
                 Double.POSITIVE_INFINITY
             }
-            val headingMatches = effectiveHeading != null && matchesCameraDirection(camera, effectiveHeading)
+            val cameraProjection = route?.project(camera.point)
+            val alongRoute = if (vehicleProjection != null && cameraProjection != null) {
+                cameraProjection.distanceAlongM - vehicleProjection.distanceAlongM
+            } else null
+            val headingMatches = if (route != null) {
+                cameraProjection != null && cameraProjection.offsetM <= CameraRoadMatcher.ROAD_OFFSET_M &&
+                    matchesCameraDirection(camera, cameraProjection.heading)
+            } else {
+                effectiveHeading != null && matchesCameraDirection(camera, effectiveHeading) &&
+                    (!matchCruiseRoad || CameraRoadMatcher.withinCruiseCorridor(distM, forwardDiff))
+            }
+            if (route != null && (alongRoute == null || alongRoute > config.searchRadiusM)) continue
 
             val st = states.getOrPut(camera.id) {
                 TrackState(lastDirectionMatchedAtMs = fix.timeMs, cameraSnapshot = camera)
@@ -188,6 +219,7 @@ class CameraMatchEngine(
             if (st.phase == CameraTrackPhase.PASSED) {
                 if (distM > config.resetDistanceM) {
                     st.phase = CameraTrackPhase.IDLE
+                    st.hasWarnedOverspeed = false
                     st.minDistanceM = Double.POSITIVE_INFINITY
                     st.lastDistanceM = Double.POSITIVE_INFINITY
                     st.rearIncreasingCount = 0
@@ -281,7 +313,7 @@ class CameraMatchEngine(
             if (!isLowSpeed &&
                 effectiveHeading != null &&
                 distM <= config.searchRadiusM &&
-                forwardDiff <= config.forwardAngleMaxDeg &&
+                (alongRoute?.let { it > 0 } ?: (forwardDiff <= config.forwardAngleMaxDeg)) &&
                 headingMatches
             ) {
                 st.lastDirectionMatchedAtMs = fix.timeMs
@@ -404,8 +436,10 @@ class CameraMatchEngine(
                                 distanceM = distM.roundToInt(),
                                 currentSpeedKmh = speedKmh.roundToInt(),
                                 speedLimitKmh = cam.speedLimitKmh,
+                                playAudio = !st.hasWarnedOverspeed && !cam.isSectionSpeed,
                             ),
                         )
+                        st.hasWarnedOverspeed = true
                     } else if (st.isOverspeedActive &&
                         (fix.timeMs - st.lastOverspeedBeepAtMs) >= config.overspeedBeepIntervalMs
                     ) {
@@ -496,7 +530,8 @@ class CameraMatchEngine(
         return sortedAsc.lastOrNull() ?: fallbackBucketM
     }
 
-    internal fun matchesCameraDirection(camera: SpeedCamera, vehicleHeadingDeg: Double): Boolean {
+    @Synchronized
+    fun matchesCameraDirection(camera: SpeedCamera, vehicleHeadingDeg: Double): Boolean {
         return when (camera.directionMode) {
             DirectionMode.ALL -> true
             DirectionMode.SINGLE -> {

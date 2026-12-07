@@ -51,6 +51,8 @@ import com.motonav.app.core.navapi.MapSurfaceFactory
 import com.motonav.app.core.navapi.NavigationEngine
 import com.motonav.app.core.navapi.PlaceSearchClient
 import com.motonav.app.core.navapi.RoutePlanner
+import com.motonav.app.feature.speedcam.GeoMath
+import com.motonav.app.feature.speedcam.CameraRoadMatcher
 import com.motonav.app.feature.speedcam.CameraMatchEngine
 import com.motonav.app.feature.speedcam.SectionSpeedTracker
 import com.motonav.app.feature.speedcam.SpeechArbiter
@@ -241,6 +243,38 @@ class AppGraph(
      * 避免以更新前的查詢結果把已移除的相機加回追蹤狀態。
      */
     private val engineMutex = Mutex()
+    private var cameraRoutePoints: List<GeoPoint>? = null
+    private var cameraRoute: CameraRoadMatcher? = null
+
+    // Called with engineMutex held by both the route and location collectors.
+    private suspend fun updateCameraRoute(points: List<GeoPoint>?, fix: GeoFix?) {
+        if (cameraRoutePoints === points) return
+        cameraRoutePoints = points
+        val replacement = points?.let(::CameraRoadMatcher)
+        cameraRoute = replacement
+        if (replacement == null) return
+
+        val events = cameraMatchEngine.retainRouteCameras(replacement, fix?.point)
+        val tracked = cameraMatchEngine.trackedCameraIds()
+        _activeCameraAlert.value = _activeCameraAlert.value?.takeIf { it.camera.id in tracked }
+        for (event in events) {
+            if (event is AlertEvent.Cleared) speechArbiter.cancelCameraAudio(event.cameraId)
+            _alertEvents.tryEmit(event)
+            speechArbiter.enqueueAlertEvent(event)
+        }
+
+        val section = sectionSpeedTracker.state ?: return
+        val projection = fix?.let { replacement.project(it.point) }
+        val start = replacement.project(section.camera.point)
+        val stillOnSection = start != null && start.offsetM <= CameraRoadMatcher.ROAD_OFFSET_M ||
+            projection != null && projection.offsetM <= CameraRoadMatcher.ROAD_OFFSET_M &&
+            cameraMatchEngine.matchesCameraDirection(section.camera, projection.heading) &&
+            fix != null && GeoMath.distanceMeters(section.camera.point, fix.point) > CameraRoadMatcher.PASS_ALLOWANCE_M
+        if (!stillOnSection) {
+            speechArbiter.cancelCameraAudio(section.camera.id)
+            publishSectionSpeed(sectionSpeedTracker.cancel(SectionSpeedEvent.CancelReason.OFF_CORRIDOR))
+        }
+    }
 
     /** v1.6.0：測速資料每次整批寫入後遞增；手機與車機地圖標記圖層收到後重新查詢 */
     private val _cameraDataVersion = MutableStateFlow(0L)
@@ -371,6 +405,11 @@ class AppGraph(
             navigationEngine.activeRoutePolyline.collect { pts ->
                 if (pts.isNotEmpty() || _activeDestination.value == null) {
                     _activeRoutePoints.value = pts
+                }
+                engineMutex.withLock {
+                    if (_activeDestination.value != null && pts === navigationEngine.activeRoutePolyline.value) {
+                        updateCameraRoute(pts, realLatestFix.value)
+                    }
                 }
             }
         }
@@ -537,10 +576,12 @@ class AppGraph(
             while (_isTripActive.value && sectionSpeedTracker.state != null) {
                 delay(SECTION_CLOCK_MS)
                 val (fixTimeMs, receivedAtMs) = lastFixClock ?: continue
-                val events = sectionSpeedTracker.onClockTick(
-                    fixTimeMs + (SystemClock.elapsedRealtime() - receivedAtMs),
-                )
-                publishSectionSpeed(events)
+                engineMutex.withLock {
+                    val events = sectionSpeedTracker.onClockTick(
+                        fixTimeMs + (SystemClock.elapsedRealtime() - receivedAtMs),
+                    )
+                    publishSectionSpeed(events)
+                }
                 updateTripNotification(_activeCameraAlert.value, speedKmh = null)
             }
         }
@@ -954,7 +995,11 @@ class AppGraph(
                 excludeHighway = _excludeHighway.value,
             )
             if (simulated && _isTripActive.value) return ignoredEvaluation()
-            val result = cameraMatchEngine.evaluate(fix, nearby)
+            val routePoints = if (_activeDestination.value != null) {
+                navigationEngine.activeRoutePolyline.value.ifEmpty { _activeRoutePoints.value }
+            } else null
+            updateCameraRoute(routePoints, fix)
+            val result = cameraMatchEngine.evaluate(fix, nearby, cameraRoute, matchCruiseRoad = !simulated)
             _activeCameraAlert.value = result.activeAlert
             lastFixClock = fix.timeMs to SystemClock.elapsedRealtime()
             // 區間狀態需先於一般事件處理：進入區間時要抑制起點的「已通過」

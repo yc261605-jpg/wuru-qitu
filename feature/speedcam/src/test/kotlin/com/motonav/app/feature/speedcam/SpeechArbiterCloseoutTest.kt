@@ -86,7 +86,9 @@ class SpeechArbiterCloseoutTest {
         assertTrue("轉彎避讓期間接近警示不應播出", sink.actions.isEmpty())
 
         // 避讓期間發生超速：雙嗶（maxDelay 1.5 秒）必須立即插隊播出，而非被卡在佇列後過期丟棄
-        arbiter.enqueueAlertEvent(AlertEvent.OverspeedPulse(c, 180, 65, 50))
+        arbiter.enqueue(
+            SpeechItem(priority = SpeechPriority.OVERSPEED_BEEP, text = "", isToneOnly = true, enqueuedAtMs = 10_000L),
+        )
         runCurrent()
         advanceTimeBy(500L)
         assertEquals(listOf("TONE:OVERSPEED_BEEP"), sink.actions)

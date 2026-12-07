@@ -162,6 +162,7 @@ sealed interface AlertEvent {
         val distanceM: Int,
         val currentSpeedKmh: Int,
         val speedLimitKmh: Int,
+        val playAudio: Boolean = true,
     ) : AlertEvent
 
     data class OverspeedPulse(
@@ -237,7 +238,7 @@ data class ActiveSectionSpeedState(
 
 sealed interface SectionSpeedEvent {
     data class Entered(val state: ActiveSectionSpeedState) : SectionSpeedEvent
-    data class AverageOverspeed(val state: ActiveSectionSpeedState) : SectionSpeedEvent
+    data class AverageOverspeed(val state: ActiveSectionSpeedState, val playAudio: Boolean = true) : SectionSpeedEvent
     data class AverageOverspeedCleared(val cameraId: Long) : SectionSpeedEvent
     data class Completed(
         val camera: SpeedCamera,

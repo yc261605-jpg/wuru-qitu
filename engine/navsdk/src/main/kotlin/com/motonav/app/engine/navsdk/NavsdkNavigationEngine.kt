@@ -12,6 +12,7 @@ import com.google.android.libraries.navigation.RoutingOptions
 import com.google.android.libraries.navigation.SimulationOptions
 import com.google.android.libraries.navigation.Waypoint
 import com.motonav.app.core.data.quota.QuotaGuard
+import com.motonav.app.core.model.GeoPoint
 import com.motonav.app.core.model.DemoLocations
 import com.motonav.app.core.model.Destination
 import com.motonav.app.core.model.GuidanceState
@@ -58,6 +59,20 @@ class NavsdkNavigationEngine(
 
     private val _guidance = MutableStateFlow<GuidanceState?>(null)
     override val guidance: StateFlow<GuidanceState?> = _guidance.asStateFlow()
+
+    private val _activeRoutePolyline = MutableStateFlow<List<GeoPoint>>(emptyList())
+    override val activeRoutePolyline: StateFlow<List<GeoPoint>> = _activeRoutePolyline.asStateFlow()
+
+    private val routeChangedListener = Navigator.RouteChangedListener {
+        navigator?.let(::updateActiveRoute)
+    }
+
+    private fun updateActiveRoute(nav: Navigator) {
+        val points = nav.currentRouteSegment?.latLngs.orEmpty()
+        if (points.size >= 2) {
+            _activeRoutePolyline.value = points.map { GeoPoint(it.latitude, it.longitude) }
+        }
+    }
 
     private val _remainingWaypoints = MutableStateFlow<List<Destination>>(emptyList())
     override val remainingWaypoints: StateFlow<List<Destination>> = _remainingWaypoints.asStateFlow()
@@ -310,6 +325,7 @@ class NavsdkNavigationEngine(
         navigator = nav
         nav.addArrivalListener(arrivalListener)
         nav.addReroutingListener(reroutingListener)
+        nav.addRouteChangedListener(routeChangedListener)
         nav.addRemainingTimeOrDistanceChangedListener(10, 50, remainingListener)
         runCatching {
             nav.registerServiceForNavUpdates(
@@ -644,6 +660,7 @@ class NavsdkNavigationEngine(
                 mainHandler.post {
                     val res = runCatching {
                         nav.startGuidance()
+                        updateActiveRoute(nav)
                         if (simulationEnabled) {
                             runCatching {
                                 nav.simulator.simulateLocationsAlongExistingRoute(
@@ -668,6 +685,7 @@ class NavsdkNavigationEngine(
                 }
             }
         }
+        _activeRoutePolyline.value = emptyList()
         activeDestName = null
         lastStepNumber = null
         lastStepChangedAtMs = 0L

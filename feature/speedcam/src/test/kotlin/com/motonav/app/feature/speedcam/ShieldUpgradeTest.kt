@@ -13,6 +13,7 @@ import com.motonav.app.core.model.Maneuver
 import com.motonav.app.core.model.SpeedCamAlertPreferences
 import com.motonav.app.core.model.SpeedCamera
 import kotlinx.coroutines.test.runTest
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -96,6 +97,57 @@ class ShieldUpgradeTest {
     // -------------------------------------------------------------------------
     // T1: CameraMatchEngine 階梯進度、1.8s 超速節流、PassedChime
     // -------------------------------------------------------------------------
+
+    @Test
+    fun navigationRejectsCrossStreetParallelRoadAndOppositeDirection() {
+        val origin = DemoLocations.STATION_POINT
+        val pointOnRoute = GeoMath.destinationPoint(origin, 0.0, 250.0)
+        val parallelPoint = GeoMath.destinationPoint(pointOnRoute, 90.0, 25.0)
+        val route = CameraRoadMatcher(listOf(origin, GeoMath.destinationPoint(origin, 0.0, 600.0)))
+        val fix = GeoFix(origin, 0f, 16f, 5f, 1_000L)
+        val rejected = listOf(
+            makeCamera(id = 101L, point = pointOnRoute, primaryBearing = 90f),
+            makeCamera(id = 102L, point = parallelPoint),
+            makeCamera(id = 103L, point = pointOnRoute, primaryBearing = 180f),
+        )
+        for (camera in rejected) {
+            assertNull(CameraMatchEngine().evaluate(fix, listOf(camera), route).activeAlert)
+        }
+        val accepted = makeCamera(id = 104L, point = pointOnRoute)
+        assertEquals(accepted, CameraMatchEngine().evaluate(fix, listOf(accepted), route).activeAlert?.camera)
+    }
+
+    @Test
+    fun cruiseRejectsCrossStreetInsideForwardCone() {
+        val origin = DemoLocations.STATION_POINT
+        val ahead = GeoMath.destinationPoint(origin, 0.0, 250.0)
+        val crossStreet = makeCamera(point = ahead, primaryBearing = 90f)
+        val offRoad = makeCamera(point = GeoMath.destinationPoint(ahead, 90.0, 25.0))
+        val fix = GeoFix(origin, 0f, 16f, 5f, 1_000L)
+        assertNull(CameraMatchEngine().evaluate(fix, listOf(crossStreet), matchCruiseRoad = true).activeAlert)
+        assertNull(CameraMatchEngine().evaluate(fix, listOf(offRoad), matchCruiseRoad = true).activeAlert)
+        val onRoad = makeCamera(point = ahead)
+        assertEquals(onRoad, CameraMatchEngine().evaluate(fix, listOf(onRoad), matchCruiseRoad = true).activeAlert?.camera)
+    }
+
+    @Test
+    fun rerouteKeepsSharedCameraWithoutReannouncingAndClearsRemovedCamera() {
+        val origin = DemoLocations.STATION_POINT
+        val ahead = GeoMath.destinationPoint(origin, 0.0, 250.0)
+        val camera = makeCamera(point = ahead)
+        val initial = CameraRoadMatcher(listOf(origin, GeoMath.destinationPoint(origin, 0.0, 600.0)))
+        val shared = CameraRoadMatcher(listOf(origin, ahead, GeoMath.destinationPoint(ahead, 90.0, 350.0)))
+        val replacement = CameraRoadMatcher(listOf(origin, GeoMath.destinationPoint(origin, 90.0, 600.0)))
+        val fix = GeoFix(origin, 0f, 16f, 5f, 1_000L)
+        val engine = CameraMatchEngine()
+        assertNotNull(engine.evaluate(fix, listOf(camera), initial).activeAlert)
+        assertTrue(engine.retainRouteCameras(shared, origin).isEmpty())
+        val kept = engine.evaluate(fix.copy(timeMs = 2_000L), listOf(camera), shared)
+        assertNotNull(kept.activeAlert)
+        assertTrue(kept.events.none { it is AlertEvent.Approach })
+        assertTrue(engine.retainRouteCameras(replacement, origin).any { it is AlertEvent.Cleared })
+        assertNull(engine.evaluate(fix, listOf(camera), replacement).activeAlert)
+    }
 
     @Test
     fun t1_stepBuckets500to50_emitsApproachAndApproachingProgressInOrder_thenPassedChime() {
@@ -195,6 +247,15 @@ class ShieldUpgradeTest {
         assertTrue(r6.events.none { it is AlertEvent.OverspeedPulse })
         assertTrue(r6.events.any { it is AlertEvent.OverspeedCleared })
         assertFalse(r6.activeAlert!!.isOverspeed)
+        engine.evaluate(
+            GeoFix(GeoMath.destinationPoint(cam.point, 180.0, 130.0), 0f, 20f, 5f, 10_000L),
+            listOf(cam),
+        )
+        val speedingAgain = engine.evaluate(
+            GeoFix(GeoMath.destinationPoint(cam.point, 180.0, 120.0), 0f, 20f, 5f, 11_000L),
+            listOf(cam),
+        )
+        assertFalse(speedingAgain.events.filterIsInstance<AlertEvent.Overspeed>().single().playAudio)
     }
 
     @Test
@@ -319,7 +380,7 @@ class ShieldUpgradeTest {
 
         val cam = makeCamera(id = 20L, limitKmh = 50)
 
-        // ③ 首次超速：雙嗶 + 短語音；後續 Pulse：僅雙嗶
+        // ③ 首次超速：雙嗶 + 短語音；後續 Pulse 只更新車機狀態
         arbiter.enqueueAlertEvent(AlertEvent.Overspeed(cam, 250, 65, 50))
         testScheduler.advanceUntilIdle()
         assertEquals(
@@ -331,7 +392,7 @@ class ShieldUpgradeTest {
         now += 2_000L
         arbiter.enqueueAlertEvent(AlertEvent.OverspeedPulse(cam, 200, 66, 50))
         testScheduler.advanceUntilIdle()
-        assertEquals(listOf("TONE:OVERSPEED_BEEP"), sink.actions)
+        assertTrue(sink.actions.isEmpty())
 
         // ④ 安全通過：預設叮咚音後接「通過」
         sink.actions.clear()
@@ -358,9 +419,9 @@ class ShieldUpgradeTest {
         testScheduler.advanceUntilIdle()
         assertTrue("OVERSPEED_ONLY 應抑制一般 Approach 語音", sink.actions.isEmpty())
 
-        arbiter.enqueueAlertEvent(AlertEvent.OverspeedPulse(cam, 200, 62, 50))
+        arbiter.enqueueAlertEvent(AlertEvent.Overspeed(cam, 200, 62, 50))
         testScheduler.advanceUntilIdle()
-        assertEquals(listOf("TONE:OVERSPEED_BEEP"), sink.actions)
+        assertEquals(listOf("TONE:OVERSPEED_BEEP", "SPEAK:超速"), sink.actions)
 
         // 關閉超速通知音 -> 超速事件靜默
         sink.actions.clear()
@@ -403,7 +464,7 @@ class ShieldUpgradeTest {
 
         val cam = makeCamera(id = 30L, limitKmh = 50)
         arbiter.enqueueAlertEvent(AlertEvent.PassedChime(cam))
-        arbiter.enqueueAlertEvent(AlertEvent.OverspeedPulse(cam, 150, 62, 50))
+        arbiter.enqueueAlertEvent(AlertEvent.Overspeed(cam, 150, 62, 50))
         testScheduler.advanceUntilIdle()
 
         assertTrue("距轉彎 2 秒關鍵轉彎口時不應搶播音", sink.actions.isEmpty())

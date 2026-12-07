@@ -31,6 +31,7 @@ class SectionSpeedTracker {
         var overSinceMs: Long? = null
         var isOverspeed = false
         var lastOverspeedEventAtMs = 0L
+        var hasWarnedOverspeed = false
 
         val minLegalDurationSec: Int?
             get() = spec.lengthMeters?.let { ceil(it / (camera.speedLimitKmh / 3.6) - 1e-9).toInt() }
@@ -174,7 +175,8 @@ class SectionSpeedTracker {
             s.nowMs - s.lastOverspeedEventAtMs >= SpeechArbiter.SECTION_OVERSPEED_COOLDOWN_MS
         if (becameOverspeed || repeatDue) {
             s.lastOverspeedEventAtMs = s.nowMs
-            events.add(SectionSpeedEvent.AverageOverspeed(snapshot))
+            events.add(SectionSpeedEvent.AverageOverspeed(snapshot, playAudio = !s.hasWarnedOverspeed))
+            s.hasWarnedOverspeed = true
         }
         if (cleared) events.add(SectionSpeedEvent.AverageOverspeedCleared(s.camera.id))
         return events

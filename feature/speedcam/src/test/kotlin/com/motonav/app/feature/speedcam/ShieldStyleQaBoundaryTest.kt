@@ -281,7 +281,9 @@ class ShieldStyleQaBoundaryTest {
         assertFalse("距轉彎 5 秒 (> 3s) 不應避讓超速雙嗶", arbiter.shouldDeferOverspeedBeepForImminentTurn())
 
         val cam = makeCamera(id = 506L, limitKmh = 50)
-        arbiter.enqueueAlertEvent(AlertEvent.OverspeedPulse(cam, 180, 65, 50))
+        arbiter.enqueue(
+            SpeechItem(priority = SpeechPriority.OVERSPEED_BEEP, text = "", isToneOnly = true, enqueuedAtMs = 10_000L),
+        )
         arbiter.enqueueAlertEvent(AlertEvent.PassedChime(cam))
         testScheduler.advanceUntilIdle()
 
