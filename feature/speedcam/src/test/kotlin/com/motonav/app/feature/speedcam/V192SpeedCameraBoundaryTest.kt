@@ -263,15 +263,181 @@ class V192SpeedCameraBoundaryTest {
         assertEquals(1, tones.overspeed)
     }
 
+
+    @Test
+    fun alternateRoadSpellingsKeepTheSameCruiseCamera() {
+        val aliases = listOf(
+            "台灣大道" to "臺灣大道四段",
+            "台灣大道4段" to "台灣大道４段",
+            "159線" to "縣道159",
+        )
+        val counts = aliases.map { (road, address) ->
+            val target = camera(east(north(250.0), 25.0), bearing = null).copy(address = address)
+            approaches(CameraMatchEngine().evaluate(
+                fix(), listOf(target), matchCruiseRoad = true, currentRoadName = road,
+            ))
+        }
+        println("road aliases: $counts")
+        assertEquals(listOf(1, 1, 1), counts)
+    }
+
+    @Test
+    fun cruiseWithoutAResolvedRoadNameUsesHeadingAndDistance() {
+        val candidates = listOf(
+            camera(north(250.0), bearing = null),
+            camera(east(north(250.0), 25.0), bearing = null),
+            camera(north(250.0), bearing = 90f),
+            camera(east(north(250.0), 25.0), bearing = 0f),
+        )
+        val counts = listOf(null, "", " ").map { road ->
+            candidates.map { target ->
+                approaches(CameraMatchEngine().evaluate(
+                    fix(), listOf(target), matchCruiseRoad = true, currentRoadName = road,
+                ))
+            }
+        }
+        println("unresolved road null/empty/blank: $counts")
+        assertEquals(List(3) { listOf(1, 0, 0, 0) }, counts)
+    }
+
+    @Test
+    fun firstFocusDenialRetriesOnlyUntilOneTonePlays() = runTest {
+        var requests = 0
+        val focus = object : AudioFocusGateway {
+            override fun requestNavigationFocus() = ++requests > 1
+            override fun abandonNavigationFocus() = Unit
+        }
+        val tones = RecordingTones()
+        val arbiter = SpeechArbiter(focus, tones, false, { null },
+            nowProvider = { testScheduler.currentTime }, scope = this)
+        val target = camera(north(180.0))
+        arbiter.enqueueAlertEvent(AlertEvent.Overspeed(target, 180, 72, 50))
+        testScheduler.advanceUntilIdle()
+        val counts = mutableListOf(tones.overspeed)
+        repeat(3) {
+            arbiter.enqueueAlertEvent(AlertEvent.OverspeedPulse(target, 150 - it * 15, 72, 50))
+            testScheduler.advanceUntilIdle()
+            counts.add(tones.overspeed)
+        }
+        println("focus requests: $requests; cumulative overspeed tones: $counts")
+        assertEquals(listOf(0, 1, 1, 1), counts)
+    }
+
+    @Test
+    fun pendingNewGeometrySilencesQueuedAudioAndResumesSharedCountdown() = runTest {
+        val target = camera(north(250.0))
+        val engine = CameraMatchEngine()
+        val tones = RecordingTones()
+        var pending = false
+        var revision = 0
+        val arbiter = SpeechArbiter(nullFocus, tones, false, { null },
+            nowProvider = { testScheduler.currentTime }, scope = this,
+            cameraRouteGuard = { val captured = revision; { !pending && captured == revision } })
+        val initial = engine.evaluate(fix(), listOf(target), straight)
+        initial.events.forEach(arbiter::enqueueAlertEvent)
+        testScheduler.advanceUntilIdle()
+        assertEquals(1, tones.approach)
+        arbiter.enqueueAlertEvent(AlertEvent.Overspeed(target, 230, 72, 50))
+        pending = true
+        revision++
+        arbiter.cancelStaleRouteCameraAudio()
+        val waiting = engine.evaluate(fix(north(80.0), 2), listOf(target), straight, routeUpdating = true)
+        assertNull(waiting.activeAlert)
+        assertTrue(waiting.events.isEmpty())
+        testScheduler.advanceUntilIdle()
+        assertEquals(0, tones.overspeed)
+
+        val newFix = fix(north(90.0), 3)
+        val replacement = CameraRoadMatcher(listOf(newFix.point, north(350.0), east(north(350.0), 400.0)))
+        pending = false
+        assertTrue(engine.retainRouteCameras(replacement, newFix.point).isEmpty())
+        val resumed = engine.evaluate(newFix, listOf(target), replacement)
+        resumed.events.forEach(arbiter::enqueueAlertEvent)
+        testScheduler.advanceUntilIdle()
+        assertEquals(target.id, resumed.activeAlert?.camera?.id)
+        assertEquals(160, resumed.activeAlert?.distanceM)
+        assertEquals(0, resumed.events.filterIsInstance<AlertEvent.Approach>().count { it.isInitialApproach })
+        assertEquals(1, tones.approach)
+        println("pending overspeed tones: ${tones.overspeed}; resumed distance: ${resumed.activeAlert?.distanceM}; total approach chimes: ${tones.approach}")
+    }
+
+    @Test
+    fun navigationRejectsKnownParallelRoadEvenWithAlignedBearing() {
+        val parallel = camera(east(north(250.0), 20.0)).copy(address = "光復路")
+        val road = listOf(CameraRoadMatcher.RoadSpan(0.0, 700.0, "中山路"))
+        assertEquals(0, approaches(CameraMatchEngine().evaluate(fix(), listOf(parallel), straight, roadSpans = road)))
+        assertEquals(1, approaches(CameraMatchEngine().evaluate(fix(), listOf(parallel), straight)))
+    }
+
+    @Test
+    fun roadNamesPreserveLanesAndMatchEitherRoadAtADeclaredJunction() {
+        assertEquals(false, CameraRoadMatcher.sameRoad("台灣大道四段123巷6弄", "台灣大道四段"))
+        assertEquals(false, CameraRoadMatcher.sameRoad("台灣大道四段", "台灣大道五段"))
+        assertEquals(true, CameraRoadMatcher.sameRoad("臺灣大道４段與東大路一段交叉口", "東大路"))
+        assertEquals(true, CameraRoadMatcher.sameRoad("台３線", "3線"))
+        assertEquals(true, CameraRoadMatcher.sameRoad("臺灣大道四段東大路一段路口", "東大路"))
+        assertNull(CameraRoadMatcher.sameRoad("山區交流道前", null))
+    }
+
+    @Test
+    fun sectionOnParallelRoad25MetersAwayIsDiscarded() {
+        val tracker = SectionSpeedTracker()
+        tracker.onCameraPassed(camera(origin).copy(isSectionSpeed = true, address = "台13甲線8.3公里至9.5公里"), fix())
+        val parallel = CameraRoadMatcher(listOf(east(origin, 25.0), east(north(1300.0), 25.0)))
+        val original = CameraRoadMatcher(listOf(origin, north(1300.0)))
+        assertFalse(tracker.routeStillCoversSection(original, parallel, north(100.0), north(1200.0), emptyList()))
+    }
+
+    @Test
+    fun terminalCameraAndSectionStartCanBePassedBeyondClampedProjection() {
+        val engine = CameraMatchEngine()
+        val route = CameraRoadMatcher(listOf(origin, north(250.0)))
+        val target = camera(north(240.0)).copy(isSectionSpeed = true)
+        assertEquals(1, approaches(engine.evaluate(fix(), listOf(target), route)))
+        val result = engine.evaluate(fix(north(250.0), 2), listOf(target), route)
+        assertTrue(result.events.any { it is AlertEvent.PassedChime && it.camera.id == target.id })
+    }
+
+    @Test
+    fun audibleToneDoesNotRepeatWhenRerouteCancelsItsTail() = runTest {
+        var route = 0
+        var beeps = 0
+        val sink = object : SpeechSink {
+            override suspend fun playTone(kind: ToneKind, onAudible: () -> Unit): Boolean {
+                if (kind == ToneKind.OVERSPEED_BEEP) beeps++
+                onAudible()
+                kotlinx.coroutines.delay(1000)
+                return true
+            }
+            override suspend fun speakText(text: String, utteranceId: String) = true
+            override fun stopImmediate() = Unit
+            override fun release() = Unit
+        }
+        val arbiter = SpeechArbiter(nullFocus, sink, false, { null },
+            nowProvider = { testScheduler.currentTime }, scope = this,
+            cameraRouteGuard = { val revision = route; { revision == route } })
+        val target = camera(north(100.0))
+        arbiter.enqueueAlertEvent(AlertEvent.Overspeed(target, 100, 70, 50))
+        testScheduler.runCurrent()
+        assertEquals(1, beeps)
+        route++
+        arbiter.cancelStaleRouteCameraAudio()
+        arbiter.enqueueAlertEvent(AlertEvent.OverspeedPulse(target, 80, 70, 50))
+        testScheduler.advanceUntilIdle()
+        assertEquals(1, beeps)
+    }
+
     private val nullFocus = object : AudioFocusGateway {
         override fun requestNavigationFocus() = true
         override fun abandonNavigationFocus() = Unit
     }
 
     private class RecordingTones : SpeechSink {
+        var approach = 0
         var overspeed = 0
         override suspend fun speakText(text: String, utteranceId: String) = true
         override suspend fun playTone(kind: ToneKind): Boolean {
+            if (kind == ToneKind.APPROACH_CHIME) approach++
             if (kind == ToneKind.OVERSPEED_BEEP) overspeed++
             return true
         }

@@ -22,7 +22,7 @@ enum class ToneKind(val durationMs: Long) {
 }
 
 interface TonePlayer {
-    suspend fun play(kind: ToneKind): Boolean
+    suspend fun play(kind: ToneKind, onAudible: () -> Unit = {}): Boolean
     fun stop()
     fun release()
 }
@@ -115,7 +115,7 @@ class AudioTrackTonePlayer(
     @Volatile
     private var released: Boolean = false
 
-    override suspend fun play(kind: ToneKind): Boolean {
+    override suspend fun play(kind: ToneKind, onAudible: () -> Unit): Boolean {
         if (released) return false
         val pcm = precomputedPcm[kind] ?: return false
         val bufferSizeBytes = pcm.size * Short.SIZE_BYTES
@@ -157,6 +157,7 @@ class AudioTrackTonePlayer(
                 } else {
                     track.setVolume(gainProvider().coerceIn(0f, 1f))
                     track.play()
+                    onAudible()
                     true
                 }
             } catch (e: IllegalStateException) {

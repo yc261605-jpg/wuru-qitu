@@ -69,6 +69,13 @@ data class M1DiagnosticReport(
 
 data class CameraRoadInstruction(val distanceAheadM: Int, val roadName: String)
 
+data class CameraRouteState(
+    val revision: Long = 0,
+    val pending: Boolean = false,
+    val points: List<GeoPoint> = emptyList(),
+    val steps: List<RouteStep> = emptyList(),
+)
+
 interface NavigationEngine {
     val capabilities: EngineCapabilities
     val state: StateFlow<EngineState>
@@ -78,17 +85,11 @@ interface NavigationEngine {
     val activeRoutePolyline: StateFlow<List<GeoPoint>>
         get() = EMPTY_POLYLINE
 
-    val cameraRouteRevision: StateFlow<Long>
-        get() = INITIAL_CAMERA_REVISION
-
-    val cameraRoutePending: StateFlow<Boolean>
-        get() = READY_CAMERA_ROUTE
+    val cameraRouteState: StateFlow<CameraRouteState>
+        get() = INITIAL_CAMERA_ROUTE
 
     val cameraRoadInstructions: StateFlow<List<CameraRoadInstruction>>
         get() = EMPTY_ROAD_INSTRUCTIONS
-
-    val cameraRouteSteps: StateFlow<List<RouteStep>>
-        get() = EMPTY_CAMERA_STEPS
 
     /** M3-T3：目前尚未抵達的中途停靠點清單（抵達中途點或即時更新停靠點時同步） */
     val remainingWaypoints: StateFlow<List<Destination>>
@@ -127,11 +128,9 @@ interface NavigationEngine {
     fun setSimulation(enabled: Boolean)
 
     companion object {
-        private val INITIAL_CAMERA_REVISION: StateFlow<Long> = MutableStateFlow(0)
-        private val READY_CAMERA_ROUTE: StateFlow<Boolean> = MutableStateFlow(false)
+        private val INITIAL_CAMERA_ROUTE: StateFlow<CameraRouteState> = MutableStateFlow(CameraRouteState())
         private val EMPTY_ROAD_INSTRUCTIONS: StateFlow<List<CameraRoadInstruction>> =
             MutableStateFlow(emptyList())
-        private val EMPTY_CAMERA_STEPS: StateFlow<List<RouteStep>> = MutableStateFlow(emptyList())
         private val EMPTY_POLYLINE: StateFlow<List<GeoPoint>> =
             MutableStateFlow<List<GeoPoint>>(emptyList()).asStateFlow()
         private val EMPTY_WAYPOINTS: StateFlow<List<Destination>> =

@@ -207,7 +207,7 @@ class CameraMatchEngine(
             }
             val cameraProjection = route?.project(camera.point)
             val alongRoute = if (vehicleProjection != null && cameraProjection != null) {
-                cameraProjection.distanceAlongM - vehicleProjection.distanceAlongM
+                cameraProjection.distanceAlongM - vehicleProjection.distanceAlongM - vehicleProjection.beyondEndM
             } else null
             val headingMatches = if (route != null) {
                 cameraProjection != null && matchesRouteCamera(camera, cameraProjection, roadSpans)
@@ -251,7 +251,8 @@ class CameraMatchEngine(
                     passedByCloseApproach = false
                     passedByRearDrift = false
                 } else if (alongRoute != null) {
-                    passedByCloseApproach = alongRoute <= -CameraRoadMatcher.PASSED_PROGRESS_M
+                    passedByCloseApproach = alongRoute <= -CameraRoadMatcher.PASSED_PROGRESS_M ||
+                        vehicleProjection?.atRouteEnd == true && alongRoute <= -CameraRoadMatcher.PASSED_AT_ROUTE_END_M
                     passedByRearDrift = false
                 } else {
                     val isDistanceIncreasing = distM > st.lastDistanceM + 1.0
@@ -544,13 +545,13 @@ class CameraMatchEngine(
         projection: CameraRoadMatcher.Projection,
         roads: List<CameraRoadMatcher.RoadSpan>,
     ): Boolean {
-        if (hasBearing(camera)) {
-            return projection.offsetM <= CameraRoadMatcher.DIRECTED_OFFSET_M &&
-                matchesCameraDirection(camera, projection.heading)
-        }
-        val matchesName = matchesRoadName(camera, roads.firstOrNull {
+        val matchesName = CameraRoadMatcher.sameRoad(camera.address, roads.firstOrNull {
             projection.distanceAlongM >= it.startM && projection.distanceAlongM < it.endM
         }?.name)
+        if (hasBearing(camera)) {
+            return matchesName != false && projection.offsetM <= CameraRoadMatcher.DIRECTED_OFFSET_M &&
+                matchesCameraDirection(camera, projection.heading)
+        }
         return when (matchesName) {
             true -> projection.offsetM <= CameraRoadMatcher.DIRECTED_OFFSET_M
             false -> false
@@ -562,18 +563,14 @@ class CameraMatchEngine(
         camera.directionMode != DirectionMode.ALL &&
             (camera.primaryBearing != null || camera.secondaryBearing != null)
 
-    private fun matchesRoadName(camera: SpeedCamera, road: String?): Boolean? {
-        val expected = CameraRoadMatcher.roadName(road) ?: return null
-        val actual = CameraRoadMatcher.roadName(camera.address) ?: return null
-        return expected == actual
-    }
-
     private fun matchesCruiseCamera(camera: SpeedCamera, road: String?, distanceM: Double, angle: Double): Boolean =
-        when (matchesRoadName(camera, road)) {
+        when (CameraRoadMatcher.sameRoad(camera.address, road)) {
             true -> true
             false -> false
-            null -> hasBearing(camera) ||
-                distanceM * kotlin.math.sin(Math.toRadians(angle.coerceAtMost(90.0))) <= CameraRoadMatcher.ROAD_OFFSET_M
+            null -> {
+                val maxOffset = if (hasBearing(camera)) 15.0 else CameraRoadMatcher.ROAD_OFFSET_M
+                distanceM * kotlin.math.sin(Math.toRadians(angle.coerceAtMost(90.0))) <= maxOffset
+            }
         }
 
     @Synchronized

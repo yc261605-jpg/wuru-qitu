@@ -97,6 +97,8 @@ interface SpeechSink {
     suspend fun speakText(text: String, utteranceId: String): Boolean
     suspend fun playOverspeedTone(): Boolean = true
     suspend fun playTone(kind: ToneKind): Boolean = playOverspeedTone()
+    suspend fun playTone(kind: ToneKind, onAudible: () -> Unit): Boolean =
+        playTone(kind).also { if (it) onAudible() }
     fun stopImmediate()
     fun release()
 }
@@ -128,6 +130,8 @@ class SpeechArbiter(
     @Volatile
     private var playingItem: SpeechItem? = null
     private var playback: Job? = null
+    private enum class ToneProgress { NOT_STARTED, AUDIBLE, COMPLETED }
+
     private val deliveredTones: MutableSet<String> = ConcurrentHashMap.newKeySet()
     private val activeTones: MutableSet<String> = ConcurrentHashMap.newKeySet()
     private val sectionKeys = ConcurrentHashMap<Long, String>()
@@ -515,12 +519,19 @@ class SpeechArbiter(
                             withTimeoutOrNull(speakTimeoutMs) {
                                 var ok = true
                                 if (effectiveTone != null) {
-                                    ok = speechSink.playTone(effectiveTone)
                                     val key = next.overspeedKey
                                     val id = next.cameraId
-                                    if (ok && key != null && id != null && (fixedKeys[id] == key || sectionKeys[id] == key)) {
-                                        deliveredTones.add(key)
-                                        if (key in activeTones && next.routeIsCurrent?.invoke() != false) enqueue(SpeechItem(
+                                    var progress = ToneProgress.NOT_STARTED
+                                    ok = speechSink.playTone(effectiveTone) {
+                                        if (progress != ToneProgress.NOT_STARTED) return@playTone
+                                        progress = ToneProgress.AUDIBLE
+                                        if (key != null && id != null && (fixedKeys[id] == key || sectionKeys[id] == key)) {
+                                            deliveredTones.add(key)
+                                        }
+                                    }
+                                    if (ok && progress == ToneProgress.AUDIBLE) progress = ToneProgress.COMPLETED
+                                    if (progress == ToneProgress.COMPLETED && key != null && key in activeTones && next.routeIsCurrent?.invoke() != false) {
+                                        enqueue(SpeechItem(
                                             priority = SpeechPriority.CAMERA_ALERT,
                                             text = next.text,
                                             enqueuedAtMs = nowProvider(),
@@ -766,6 +777,8 @@ class AndroidSpeechSink(
     }
 
     override suspend fun playTone(kind: ToneKind): Boolean = tonePlayer.play(kind)
+    override suspend fun playTone(kind: ToneKind, onAudible: () -> Unit): Boolean =
+        tonePlayer.play(kind, onAudible)
 
     override suspend fun playOverspeedTone(): Boolean = tonePlayer.play(ToneKind.OVERSPEED_BEEP)
 

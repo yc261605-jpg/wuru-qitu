@@ -17,6 +17,7 @@ import com.motonav.app.feature.speedcam.SpeechArbiter
 import com.motonav.app.feature.speedcam.SpeechSink
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -149,6 +150,18 @@ class FallbackNavigationEngineTest {
 
     @Test
     fun m2t4_activeRoutePolyline_updatesOnStartAndReroute_andClearsOnStop() = runTest {
+        verifyReroute()
+    }
+
+    @Test
+    fun failedAndEmptyReroutesKeepOldCameraGeometryPaused() = runTest {
+        verifyReroute { Result.failure(IllegalStateException("route unavailable")) }
+        verifyReroute { Result.success(emptyList()) }
+    }
+
+    private suspend fun TestScope.verifyReroute(
+        failedResult: (() -> Result<List<RouteOption>>)? = null,
+    ) {
         val fixesFlow = MutableSharedFlow<GeoFix>(extraBufferCapacity = 16)
         val initialEncoded = "_p~iF~ps|U_ulLnnqC_mqNvxq`@" // 3 points around (38.5, -120.2)
         val reroutedEncoded = "}_ilF~ps|U_seK_seK"          // different route after reroute
@@ -178,7 +191,7 @@ class FallbackNavigationEngineTest {
                 quotaCategory: QuotaCategory,
             ): Result<List<RouteOption>> {
                 rerouteCalls++
-                return Result.success(listOf(reroutedOption))
+                return failedResult?.invoke() ?: Result.success(listOf(reroutedOption))
             }
         }
         val fakeLocation = object : LocationProvider {
@@ -236,11 +249,15 @@ class FallbackNavigationEngineTest {
         }
         testScheduler.advanceUntilIdle()
         assertEquals("偏航 3 筆應觸發 1 次重算", 1, rerouteCalls)
-        assertEquals(
-            "偏航重算後 activeRoutePolyline 必須更新為新路線折線",
-            FallbackRouteFollower.decodePolyline(reroutedEncoded),
-            engine.activeRoutePolyline.value,
-        )
+        val cameraRoute = engine.cameraRouteState.value
+        if (failedResult != null) {
+            assertTrue(cameraRoute.pending)
+            assertEquals(initialPts, cameraRoute.points)
+        } else {
+            assertEquals(FallbackRouteFollower.decodePolyline(reroutedEncoded), engine.activeRoutePolyline.value)
+            assertEquals(engine.activeRoutePolyline.value, cameraRoute.points)
+            assertEquals(false, cameraRoute.pending)
+        }
 
         // 3. 停止導航後 activeRoutePolyline 清空
         engine.stopGuidance()

@@ -2,6 +2,7 @@ package com.motonav.app.di
 
 import android.content.Context
 import android.location.Geocoder
+import android.os.Build
 import android.os.SystemClock
 import com.motonav.app.BuildConfig
 import com.motonav.app.core.data.db.MotoNavDatabase
@@ -49,6 +50,7 @@ import com.motonav.app.core.navapi.FreshOrigin
 import com.motonav.app.core.navapi.LatestFixStore
 import com.motonav.app.core.navapi.LocationProvider
 import com.motonav.app.core.navapi.MapSurfaceFactory
+import com.motonav.app.core.navapi.CameraRouteState
 import com.motonav.app.core.navapi.NavigationEngine
 import com.motonav.app.core.navapi.PlaceSearchClient
 import com.motonav.app.core.navapi.RoutePlanner
@@ -83,9 +85,11 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.withContext
+import kotlin.coroutines.resume
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import okhttp3.OkHttpClient
@@ -97,6 +101,7 @@ import java.util.concurrent.atomic.AtomicLong
  */
 class AppGraph(
     context: Context,
+    private val roadGeocoder: (suspend (GeoPoint) -> String?)? = null,
 ) {
     private val appContext = context.applicationContext
     val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
@@ -247,41 +252,109 @@ class AppGraph(
      * 避免以更新前的查詢結果把已移除的相機加回追蹤狀態。
      */
     private val engineMutex = Mutex()
-    private var cameraRoutePoints: List<GeoPoint>? = null
+    private var appliedCameraRoute: CameraRouteState? = null
     private var cameraRoute: CameraRoadMatcher? = null
 
-    private data class RoadLookup(val point: GeoPoint, val name: String?)
-    @Volatile private var currentRoadLookup: RoadLookup? = null
+    private data class RoadRequest(val fix: GeoFix, val requestedAt: Long)
+    private data class RoadLookup(val request: RoadRequest, val name: String, val expiresAt: Long)
+    private var currentRoadLookup: RoadLookup? = null
+    private var lastRoadRequest: RoadRequest? = null
+    private var roadRetryAfter = 0L
+    private var consecutiveRoadFailures = 0
     private var roadLookupJob: Job? = null
+    private var roadLookupVersion = 0L
 
-    private fun cameraRoutePointsNow(): List<GeoPoint>? =
-        if (_activeDestination.value == null) null else navigationEngine.activeRoutePolyline.value
-            .ifEmpty { _activeRoutePoints.value }
+    private fun cameraRouteNow(): CameraRouteState? =
+        if (_activeDestination.value == null) null else navigationEngine.cameraRouteState.value
 
     private fun cameraAudioRouteGuard(): () -> Boolean {
-        val points = cameraRoutePointsNow()
-        val revision = navigationEngine.cameraRouteRevision.value
-        return { !cameraRoutePending() && points === cameraRoutePointsNow() &&
-            revision == navigationEngine.cameraRouteRevision.value }
+        val route = cameraRouteNow()
+        return { route?.pending != true && route === cameraRouteNow() }
     }
 
-    private fun cameraRoutePending(): Boolean =
-        _activeDestination.value != null && navigationEngine.cameraRoutePending.value
+    private fun cameraRoutePending(): Boolean = cameraRouteNow()?.pending == true
 
+    @Synchronized
     private fun currentRoad(fix: GeoFix): String? {
-        val previous = currentRoadLookup
-        val distance = previous?.let { GeoMath.distanceMeters(it.point, fix.point) } ?: Double.POSITIVE_INFINITY
-        if (distance >= 80 && roadLookupJob?.isActive != true) {
-            roadLookupJob = appScope.launch(Dispatchers.IO) {
-                @Suppress("DEPRECATION")
-                val road = runCatching {
-                    if (!Geocoder.isPresent()) null else Geocoder(appContext, java.util.Locale.TAIWAN)
-                        .getFromLocation(fix.point.lat, fix.point.lng, 1)?.firstOrNull()?.thoroughfare
-                }.getOrNull()
-                currentRoadLookup = RoadLookup(fix.point, road)
+        val now = SystemClock.elapsedRealtime()
+        val previous = lastRoadRequest
+        val distance = previous?.let { GeoMath.distanceMeters(it.fix.point, fix.point) } ?: Double.POSITIVE_INFINITY
+        val oldHeading = previous?.fix?.bearingDeg
+        val newHeading = fix.bearingDeg
+        val turned = oldHeading != null && newHeading != null &&
+            GeoMath.angleDifferenceDegrees(oldHeading.toDouble(), newHeading.toDouble()) > 45
+        if (turned) {
+            roadLookupVersion++
+            currentRoadLookup = null
+            roadLookupJob?.cancel()
+            roadLookupJob = null
+        }
+
+        val farEnough = distance >= ROAD_LOOKUP_DISTANCE_M
+        val timeReady = previous == null || now - previous.requestedAt >= ROAD_LOOKUP_INTERVAL_MS
+        if ((farEnough || timeReady && now >= roadRetryAfter) && roadLookupJob?.isActive != true) {
+            val request = RoadRequest(fix, now)
+            lastRoadRequest = request
+            val version = roadLookupVersion
+            roadLookupJob = appScope.launch {
+                val road = withTimeoutOrNull(ROAD_LOOKUP_TIMEOUT_MS) {
+                    try {
+                        val geocode = roadGeocoder ?: ::lookupRoad
+                        geocode(fix.point)
+                    } catch (_: java.io.IOException) {
+                        null
+                    }
+                }
+                synchronized(this@AppGraph) {
+                    if (lastRoadRequest !== request || version != roadLookupVersion) return@synchronized
+                    if (road.isNullOrBlank()) {
+                        consecutiveRoadFailures = (consecutiveRoadFailures + 1).coerceAtMost(3)
+                        roadRetryAfter = SystemClock.elapsedRealtime() + (ROAD_LOOKUP_INTERVAL_MS shl consecutiveRoadFailures)
+                    } else {
+                        consecutiveRoadFailures = 0
+                        roadRetryAfter = 0L
+                        currentRoadLookup = RoadLookup(request, road, SystemClock.elapsedRealtime() + ROAD_LOOKUP_TTL_MS)
+                    }
+                }
             }
         }
-        return previous?.name?.takeIf { distance < 80 }
+
+        return currentRoadLookup?.takeIf {
+            now < it.expiresAt && GeoMath.distanceMeters(it.request.fix.point, fix.point) < ROAD_LOOKUP_DISTANCE_M
+        }?.name
+    }
+
+    private suspend fun lookupRoad(point: GeoPoint): String? = suspendCancellableCoroutine { result ->
+        if (!Geocoder.isPresent()) {
+            result.resume(null)
+            return@suspendCancellableCoroutine
+        }
+        val geocoder = Geocoder(appContext, java.util.Locale.TAIWAN)
+        if (Build.VERSION.SDK_INT >= 33) {
+            try {
+                geocoder.getFromLocation(point.lat, point.lng, 1, object : Geocoder.GeocodeListener {
+                    override fun onGeocode(addresses: MutableList<android.location.Address>) {
+                        result.resume(addresses.firstOrNull()?.thoroughfare)
+                    }
+
+                    override fun onError(errorMessage: String?) {
+                        result.resume(null)
+                    }
+                })
+            } catch (_: RuntimeException) {
+                result.resume(null)
+            }
+        } else {
+            // The blocking legacy service must not hold the timed lookup job open.
+            val worker = appScope.launch(Dispatchers.IO) {
+                @Suppress("DEPRECATION")
+                val road = runCatching {
+                    geocoder.getFromLocation(point.lat, point.lng, 1)?.firstOrNull()?.thoroughfare
+                }.getOrNull()
+                result.resume(road)
+            }
+            result.invokeOnCancellation { worker.cancel() }
+        }
     }
 
     private fun cameraRoadSpans(route: CameraRoadMatcher, fix: GeoFix, currentRoadName: String?): List<CameraRoadMatcher.RoadSpan> {
@@ -300,7 +373,7 @@ class AppGraph(
                     ?: return@forEachIndexed
                 add(CameraRoadMatcher.RoadSpan(along + instruction.distanceAheadM, along + end, instruction.roadName))
             }
-            for (step in navigationEngine.cameraRouteSteps.value) {
+            for (step in cameraRouteNow()?.steps.orEmpty()) {
                 val name = step.roadName ?: step.instruction.substringAfterLast("進入")
                     .substringAfterLast("轉入").substringAfterLast("沿著").takeIf { it != step.instruction }
                     ?: continue
@@ -314,11 +387,11 @@ class AppGraph(
     }
 
     // Called with engineMutex held by both the route and location collectors.
-    private suspend fun updateCameraRoute(points: List<GeoPoint>?, fix: GeoFix?) {
-        if (cameraRoutePoints === points) return
+    private suspend fun updateCameraRoute(route: CameraRouteState?, fix: GeoFix?) {
+        if (appliedCameraRoute === route || route !== cameraRouteNow() || route?.pending == true) return
         val previous = cameraRoute
-        cameraRoutePoints = points
-        val replacement = points?.let(::CameraRoadMatcher)
+        appliedCameraRoute = route
+        val replacement = route?.points?.let(::CameraRoadMatcher)
         cameraRoute = replacement
         if (replacement == null) return
         val roads = fix?.let { cameraRoadSpans(replacement, it, currentRoad(it)) }.orEmpty()
@@ -327,6 +400,7 @@ class AppGraph(
         _activeCameraAlert.value = _activeCameraAlert.value?.takeIf { it.camera.id in tracked }
         for (event in events) {
             if (event is AlertEvent.Cleared) speechArbiter.cancelCameraAudio(event.cameraId)
+            if (route !== cameraRouteNow()) return
             _alertEvents.tryEmit(event)
             speechArbiter.enqueueAlertEvent(event)
         }
@@ -343,7 +417,7 @@ class AppGraph(
                     SectionMileageParser.rangesOverlap(it.address, section.camera.address) }
                 .minByOrNull { GeoMath.distanceMeters(point, it.point) }
         }
-        if (cameraRoutePending() || points !== cameraRoutePointsNow()) return
+        if (route !== cameraRouteNow()) return
         val stillOnSection = previous != null && fix != null && sectionSpeedTracker.routeStillCoversSection(
             previous, replacement, fix.point, explicitEnd?.point ?: estimatedEnd, roads,
         )
@@ -481,33 +555,28 @@ class AppGraph(
 
         // M2-T4：同步引擎即時路線折線（包含 fallback 偏航重算後的新折線）
         appScope.launch {
-            combine(
-                navigationEngine.activeRoutePolyline,
-                navigationEngine.cameraRoutePending,
-                navigationEngine.cameraRouteRevision,
-                ::Triple,
-            ).collect { (pts, pending, revision) ->
-                    if (pts.isNotEmpty() || _activeDestination.value == null) _activeRoutePoints.value = pts
-                    engineMutex.withLock {
-                        if (_activeDestination.value == null || pts !== navigationEngine.activeRoutePolyline.value ||
-                            pending != navigationEngine.cameraRoutePending.value ||
-                            revision != navigationEngine.cameraRouteRevision.value
-                        ) return@withLock
-                        speechArbiter.cancelStaleRouteCameraAudio()
-                        if (pending) {
-                            _activeCameraAlert.value?.let { _alertEvents.tryEmit(AlertEvent.Cleared(it.camera.id, AlertEvent.ClearReason.STOPPED)) }
-                            _activeCameraAlert.value = null
-                            _activeSectionSpeed.value?.let {
-                                _sectionSpeedEvents.tryEmit(SectionSpeedEvent.Cancelled(it.camera.id, SectionSpeedEvent.CancelReason.OFF_CORRIDOR))
-                            }
-                            _activeSectionSpeed.value = null
-                            updateTripNotification(null, speedKmh = null)
-                        } else if (pts.size >= 2) {
-                            updateCameraRoute(pts, realLatestFix.value)
-                            _activeSectionSpeed.value = sectionSpeedTracker.state
+            navigationEngine.cameraRouteState.collect { route ->
+                engineMutex.withLock {
+                    if (_activeDestination.value == null || route !== cameraRouteNow()) return@withLock
+                    speechArbiter.cancelStaleRouteCameraAudio()
+                    if (route !== cameraRouteNow()) return@withLock
+                    if (route.pending) {
+                        _activeCameraAlert.value?.let {
+                            _alertEvents.tryEmit(AlertEvent.Cleared(it.camera.id, AlertEvent.ClearReason.STOPPED))
                         }
+                        _activeCameraAlert.value = null
+                        _activeSectionSpeed.value?.let {
+                            _sectionSpeedEvents.tryEmit(SectionSpeedEvent.Cancelled(it.camera.id, SectionSpeedEvent.CancelReason.OFF_CORRIDOR))
+                        }
+                        _activeSectionSpeed.value = null
+                        updateTripNotification(null, speedKmh = null)
+                    } else if (route.points.size >= 2) {
+                        _activeRoutePoints.value = route.points
+                        updateCameraRoute(route, realLatestFix.value)
+                        if (route === cameraRouteNow()) _activeSectionSpeed.value = sectionSpeedTracker.state
                     }
                 }
+            }
         }
 
         // M3-T3：同步引擎剩餘中途停靠點（抵達中途點或導航中即時更新時同步至手機與車機）
@@ -673,7 +742,7 @@ class AppGraph(
                 delay(SECTION_CLOCK_MS)
                 val (fixTimeMs, receivedAtMs) = lastFixClock ?: continue
                 engineMutex.withLock {
-                    if (cameraRoutePending() || cameraRoutePointsNow() !== cameraRoutePoints) return@withLock
+                    if (cameraRoutePending() || cameraRouteNow() !== appliedCameraRoute) return@withLock
                     val events = sectionSpeedTracker.onClockTick(
                         fixTimeMs + (SystemClock.elapsedRealtime() - receivedAtMs),
                     )
@@ -1092,27 +1161,20 @@ class AppGraph(
                 excludeHighway = _excludeHighway.value,
             )
             if (simulated && _isTripActive.value) return ignoredEvaluation()
-            val routePoints = cameraRoutePointsNow()
-            val revision = navigationEngine.cameraRouteRevision.value
-            if (cameraRoutePending() || routePoints != null && routePoints.size < 2) return ignoredEvaluation()
-            updateCameraRoute(routePoints, fix)
-            if (cameraRoutePending() || routePoints !== cameraRoutePointsNow() ||
-                revision != navigationEngine.cameraRouteRevision.value
-            ) return ignoredEvaluation()
+            val routeState = cameraRouteNow()
+            if (routeState != null && (routeState.pending || routeState.points.size < 2)) return ignoredEvaluation()
+            updateCameraRoute(routeState, fix)
+            if (routeState !== cameraRouteNow()) return ignoredEvaluation()
             val road = if (simulated) null else currentRoad(fix)
             val roads = cameraRoute?.let { cameraRoadSpans(it, fix, road) }.orEmpty()
             val result = cameraMatchEngine.evaluate(fix, nearby, cameraRoute, !simulated, road, roads)
-            if (cameraRoutePending() || routePoints !== cameraRoutePointsNow() ||
-                revision != navigationEngine.cameraRouteRevision.value
-            ) return ignoredEvaluation()
+            if (routeState !== cameraRouteNow()) return ignoredEvaluation()
             _activeCameraAlert.value = result.activeAlert
             lastFixClock = fix.timeMs to SystemClock.elapsedRealtime()
             // 區間狀態需先於一般事件處理：進入區間時要抑制起點的「已通過」
             publishSectionSpeed(sectionSpeedTracker.onFix(fix))
             for (event in result.events) {
-                if (cameraRoutePending() || routePoints !== cameraRoutePointsNow() ||
-                    revision != navigationEngine.cameraRouteRevision.value
-                ) return ignoredEvaluation()
+                if (routeState !== cameraRouteNow()) return ignoredEvaluation()
                 if (event is AlertEvent.PassedChime) {
                     publishSectionSpeed(sectionSpeedTracker.onCameraPassed(event.camera, fix))
                 }
@@ -1140,6 +1202,10 @@ class AppGraph(
     )
 
     private companion object {
+        const val ROAD_LOOKUP_TIMEOUT_MS = 3_000L
+        const val ROAD_LOOKUP_INTERVAL_MS = 10_000L
+        const val ROAD_LOOKUP_TTL_MS = 30_000L
+        const val ROAD_LOOKUP_DISTANCE_M = 150.0
         const val SIMULATION_STEP_MS: Long = 500L
         const val SECTION_CLOCK_MS: Long = 1_000L
     }

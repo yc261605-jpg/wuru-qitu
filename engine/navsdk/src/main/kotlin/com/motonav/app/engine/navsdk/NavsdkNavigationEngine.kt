@@ -25,6 +25,7 @@ import com.motonav.app.core.navapi.DiagnosticStepResult
 import com.motonav.app.core.navapi.EngineCapabilities
 import com.motonav.app.core.navapi.EngineError
 import com.motonav.app.core.navapi.EngineState
+import com.motonav.app.core.navapi.CameraRouteState
 import com.motonav.app.core.navapi.CameraRoadInstruction
 import com.motonav.app.core.navapi.NavigationEngine
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -63,10 +64,8 @@ class NavsdkNavigationEngine(
 
     private val _cameraRoadInstructions = MutableStateFlow<List<CameraRoadInstruction>>(emptyList())
     override val cameraRoadInstructions = _cameraRoadInstructions.asStateFlow()
-    private val _cameraRouteRevision = MutableStateFlow(0L)
-    override val cameraRouteRevision = _cameraRouteRevision.asStateFlow()
-    private val _cameraRoutePending = MutableStateFlow(false)
-    override val cameraRoutePending: StateFlow<Boolean> = _cameraRoutePending.asStateFlow()
+    private val _cameraRouteState = MutableStateFlow(CameraRouteState())
+    override val cameraRouteState = _cameraRouteState.asStateFlow()
     private val _activeRoutePolyline = MutableStateFlow<List<GeoPoint>>(emptyList())
     override val activeRoutePolyline: StateFlow<List<GeoPoint>> = _activeRoutePolyline.asStateFlow()
 
@@ -77,10 +76,13 @@ class NavsdkNavigationEngine(
     private fun updateActiveRoute(nav: Navigator) {
         val points = nav.routeSegments.orEmpty().flatMap { it.latLngs.orEmpty() }
             .ifEmpty { nav.currentRouteSegment?.latLngs.orEmpty() }
-        if (points.size >= 2) {
-            _activeRoutePolyline.value = points.map { GeoPoint(it.latitude, it.longitude) }
-            _cameraRouteRevision.value++
-            _cameraRoutePending.value = false
+        val geometry = points.map { GeoPoint(it.latitude, it.longitude) }
+        val state = _cameraRouteState.value
+        if (geometry.size >= 2 && geometry.zipWithNext().any { (a, b) -> a != b } &&
+            (state.pending || state.points != geometry)
+        ) {
+            val replacement = CameraRouteState(revision = state.revision + 1, points = geometry)
+            if (_cameraRouteState.compareAndSet(state, replacement)) _activeRoutePolyline.value = geometry
         }
     }
 
@@ -136,7 +138,7 @@ class NavsdkNavigationEngine(
         if (_state.value is EngineState.Guiding) {
             val currentStep = navInfo.currentStep
             val distanceToStep = navInfo.distanceToCurrentStepMeters
-            if (!cameraRoutePending.value && currentStep != null && distanceToStep != null) {
+            if (!cameraRouteState.value.pending && currentStep != null && distanceToStep != null) {
                 _cameraRoadInstructions.value = buildList {
                     var distance = distanceToStep
                     val steps = listOf(currentStep) + navInfo.remainingSteps.orEmpty()
@@ -206,8 +208,8 @@ class NavsdkNavigationEngine(
 
     private val reroutingListener = Navigator.ReroutingListener {
         _cameraRoadInstructions.value = emptyList()
-        _cameraRoutePending.value = true
-        _cameraRouteRevision.value++
+        val previous = _cameraRouteState.value
+        _cameraRouteState.value = previous.copy(revision = previous.revision + 1, pending = true)
         val current = _guidance.value
         val now = System.currentTimeMillis()
         _guidance.value = (current ?: GuidanceState(
@@ -714,7 +716,7 @@ class NavsdkNavigationEngine(
         }
         _cameraRoadInstructions.value = emptyList()
         _activeRoutePolyline.value = emptyList()
-        _cameraRoutePending.value = false
+        _cameraRouteState.value = CameraRouteState(revision = _cameraRouteState.value.revision + 1)
         activeDestName = null
         lastStepNumber = null
         lastStepChangedAtMs = 0L
