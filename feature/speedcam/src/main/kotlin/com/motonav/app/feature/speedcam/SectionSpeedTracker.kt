@@ -31,7 +31,6 @@ class SectionSpeedTracker {
         var overSinceMs: Long? = null
         var isOverspeed = false
         var lastOverspeedEventAtMs = 0L
-        var hasWarnedOverspeed = false
 
         val minLegalDurationSec: Int?
             get() = spec.lengthMeters?.let { ceil(it / (camera.speedLimitKmh / 3.6) - 1e-9).toInt() }
@@ -121,6 +120,41 @@ class SectionSpeedTracker {
     }
 
     @Synchronized
+    fun routeStillCoversSection(
+        original: CameraRoadMatcher,
+        replacement: CameraRoadMatcher,
+        current: GeoPoint,
+        end: GeoPoint?,
+        roads: List<CameraRoadMatcher.RoadSpan>,
+    ): Boolean {
+        val active = session ?: return false
+        val finish = end ?: return false
+        val oldCurrent = original.project(current) ?: return false
+        val oldEnd = original.project(finish) ?: return false
+        val newCurrent = replacement.project(current) ?: return false
+        val newEnd = replacement.project(finish) ?: return false
+        if (newEnd.offsetM > CameraRoadMatcher.DIRECTED_OFFSET_M ||
+            newCurrent.offsetM > CameraRoadMatcher.DIRECTED_OFFSET_M ||
+            newEnd.distanceAlongM <= newCurrent.distanceAlongM ||
+            oldEnd.distanceAlongM <= oldCurrent.distanceAlongM
+        ) return false
+        val sectionRoad = CameraRoadMatcher.roadName(active.camera.address)
+        val endRoad = CameraRoadMatcher.roadName(roads.firstOrNull {
+            newEnd.distanceAlongM in it.startM..it.endM
+        }?.name)
+        if (sectionRoad != null && endRoad != null && sectionRoad != endRoad) return false
+        var distance = oldCurrent.distanceAlongM + 100
+        while (distance < oldEnd.distanceAlongM) {
+            val overlap = original.pointAt(distance)?.let(replacement::project) ?: return false
+            if (overlap.offsetM > CameraRoadMatcher.DIRECTED_OFFSET_M ||
+                overlap.distanceAlongM !in newCurrent.distanceAlongM..newEnd.distanceAlongM
+            ) return false
+            distance += 100
+        }
+        return true
+    }
+
+    @Synchronized
     fun cancel(reason: SectionSpeedEvent.CancelReason): List<SectionSpeedEvent> {
         val s = session ?: return emptyList()
         return cancelSession(s, reason)
@@ -175,8 +209,7 @@ class SectionSpeedTracker {
             s.nowMs - s.lastOverspeedEventAtMs >= SpeechArbiter.SECTION_OVERSPEED_COOLDOWN_MS
         if (becameOverspeed || repeatDue) {
             s.lastOverspeedEventAtMs = s.nowMs
-            events.add(SectionSpeedEvent.AverageOverspeed(snapshot, playAudio = !s.hasWarnedOverspeed))
-            s.hasWarnedOverspeed = true
+            events.add(SectionSpeedEvent.AverageOverspeed(snapshot))
         }
         if (cleared) events.add(SectionSpeedEvent.AverageOverspeedCleared(s.camera.id))
         return events

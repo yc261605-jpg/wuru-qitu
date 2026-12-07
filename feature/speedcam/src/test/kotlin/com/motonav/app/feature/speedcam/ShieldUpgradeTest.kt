@@ -102,7 +102,7 @@ class ShieldUpgradeTest {
     fun navigationRejectsCrossStreetParallelRoadAndOppositeDirection() {
         val origin = DemoLocations.STATION_POINT
         val pointOnRoute = GeoMath.destinationPoint(origin, 0.0, 250.0)
-        val parallelPoint = GeoMath.destinationPoint(pointOnRoute, 90.0, 25.0)
+        val parallelPoint = GeoMath.destinationPoint(pointOnRoute, 90.0, 35.0)
         val route = CameraRoadMatcher(listOf(origin, GeoMath.destinationPoint(origin, 0.0, 600.0)))
         val fix = GeoFix(origin, 0f, 16f, 5f, 1_000L)
         val rejected = listOf(
@@ -122,10 +122,10 @@ class ShieldUpgradeTest {
         val origin = DemoLocations.STATION_POINT
         val ahead = GeoMath.destinationPoint(origin, 0.0, 250.0)
         val crossStreet = makeCamera(point = ahead, primaryBearing = 90f)
-        val offRoad = makeCamera(point = GeoMath.destinationPoint(ahead, 90.0, 25.0))
+        val offRoad = makeCamera(point = GeoMath.destinationPoint(ahead, 90.0, 25.0)).copy(address = "光復路")
         val fix = GeoFix(origin, 0f, 16f, 5f, 1_000L)
         assertNull(CameraMatchEngine().evaluate(fix, listOf(crossStreet), matchCruiseRoad = true).activeAlert)
-        assertNull(CameraMatchEngine().evaluate(fix, listOf(offRoad), matchCruiseRoad = true).activeAlert)
+        assertNull(CameraMatchEngine().evaluate(fix, listOf(offRoad), matchCruiseRoad = true, currentRoadName = "中山路").activeAlert)
         val onRoad = makeCamera(point = ahead)
         assertEquals(onRoad, CameraMatchEngine().evaluate(fix, listOf(onRoad), matchCruiseRoad = true).activeAlert?.camera)
     }
@@ -255,7 +255,7 @@ class ShieldUpgradeTest {
             GeoFix(GeoMath.destinationPoint(cam.point, 180.0, 120.0), 0f, 20f, 5f, 11_000L),
             listOf(cam),
         )
-        assertFalse(speedingAgain.events.filterIsInstance<AlertEvent.Overspeed>().single().playAudio)
+        assertTrue(speedingAgain.events.filterIsInstance<AlertEvent.Overspeed>().single().playAudio)
     }
 
     @Test

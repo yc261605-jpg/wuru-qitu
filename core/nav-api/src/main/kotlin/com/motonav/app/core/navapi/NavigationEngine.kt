@@ -4,6 +4,7 @@ import android.app.Activity
 import com.motonav.app.core.model.Destination
 import com.motonav.app.core.model.GeoFix
 import com.motonav.app.core.model.GeoPoint
+import com.motonav.app.core.model.RouteStep
 import com.motonav.app.core.model.GuidanceState
 import com.motonav.app.core.model.QuotaCategory
 import com.motonav.app.core.model.RouteOption
@@ -66,6 +67,8 @@ data class M1DiagnosticReport(
             twoWheelerRouteCheck.status == DiagnosticStatus.PASS
 }
 
+data class CameraRoadInstruction(val distanceAheadM: Int, val roadName: String)
+
 interface NavigationEngine {
     val capabilities: EngineCapabilities
     val state: StateFlow<EngineState>
@@ -74,6 +77,18 @@ interface NavigationEngine {
     /** M2-T4：目前導航路線解碼點集（fallback 開導航與偏航重算即時更新，供手機端地圖折線渲染） */
     val activeRoutePolyline: StateFlow<List<GeoPoint>>
         get() = EMPTY_POLYLINE
+
+    val cameraRouteRevision: StateFlow<Long>
+        get() = INITIAL_CAMERA_REVISION
+
+    val cameraRoutePending: StateFlow<Boolean>
+        get() = READY_CAMERA_ROUTE
+
+    val cameraRoadInstructions: StateFlow<List<CameraRoadInstruction>>
+        get() = EMPTY_ROAD_INSTRUCTIONS
+
+    val cameraRouteSteps: StateFlow<List<RouteStep>>
+        get() = EMPTY_CAMERA_STEPS
 
     /** M3-T3：目前尚未抵達的中途停靠點清單（抵達中途點或即時更新停靠點時同步） */
     val remainingWaypoints: StateFlow<List<Destination>>
@@ -112,6 +127,11 @@ interface NavigationEngine {
     fun setSimulation(enabled: Boolean)
 
     companion object {
+        private val INITIAL_CAMERA_REVISION: StateFlow<Long> = MutableStateFlow(0)
+        private val READY_CAMERA_ROUTE: StateFlow<Boolean> = MutableStateFlow(false)
+        private val EMPTY_ROAD_INSTRUCTIONS: StateFlow<List<CameraRoadInstruction>> =
+            MutableStateFlow(emptyList())
+        private val EMPTY_CAMERA_STEPS: StateFlow<List<RouteStep>> = MutableStateFlow(emptyList())
         private val EMPTY_POLYLINE: StateFlow<List<GeoPoint>> =
             MutableStateFlow<List<GeoPoint>>(emptyList()).asStateFlow()
         private val EMPTY_WAYPOINTS: StateFlow<List<Destination>> =

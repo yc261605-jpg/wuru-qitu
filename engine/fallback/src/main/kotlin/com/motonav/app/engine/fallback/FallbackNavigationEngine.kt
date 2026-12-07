@@ -6,6 +6,7 @@ import com.motonav.app.core.data.quota.QuotaGuard
 import com.motonav.app.core.model.Destination
 import com.motonav.app.core.model.GeoFix
 import com.motonav.app.core.model.GeoPoint
+import com.motonav.app.core.model.RouteStep
 import com.motonav.app.core.model.GuidanceState
 import com.motonav.app.core.model.QuotaCategory
 import com.motonav.app.core.model.RouteOption
@@ -61,6 +62,12 @@ class FallbackNavigationEngine(
     private val _guidance = MutableStateFlow<GuidanceState?>(null)
     override val guidance: StateFlow<GuidanceState?> = _guidance.asStateFlow()
 
+    private val _cameraRouteSteps = MutableStateFlow<List<RouteStep>>(emptyList())
+    override val cameraRouteSteps: StateFlow<List<RouteStep>> = _cameraRouteSteps.asStateFlow()
+    private val _cameraRouteRevision = MutableStateFlow(0L)
+    override val cameraRouteRevision = _cameraRouteRevision.asStateFlow()
+    private val _cameraRoutePending = MutableStateFlow(false)
+    override val cameraRoutePending: StateFlow<Boolean> = _cameraRoutePending.asStateFlow()
     private val _activeRoutePolyline = MutableStateFlow<List<GeoPoint>>(emptyList())
     override val activeRoutePolyline: StateFlow<List<GeoPoint>> = _activeRoutePolyline.asStateFlow()
 
@@ -187,6 +194,7 @@ class FallbackNavigationEngine(
         resetSpeechTracking()
         follower.setRoute(chosen, nowMs = nowProvider(), waypoints = stops)
         _remainingWaypoints.value = stops
+        _cameraRouteSteps.value = chosen.steps
         _activeRoutePolyline.value = extractRoutePolyline(chosen)
         _state.value = EngineState.Guiding
         locationProvider.start()
@@ -231,6 +239,7 @@ class FallbackNavigationEngine(
         resetSpeechTracking()
         follower.setRoute(newRoute, nowMs = nowProvider(), waypoints = stops)
         _remainingWaypoints.value = stops
+        _cameraRouteSteps.value = newRoute.steps
         _activeRoutePolyline.value = extractRoutePolyline(newRoute)
         _guidance.value = _guidance.value?.copy(
             waypointArrivedName = null,
@@ -355,6 +364,8 @@ class FallbackNavigationEngine(
             rerouteInFlight.set(false)
             return
         }
+        _cameraRoutePending.value = true
+        _cameraRouteRevision.value++
         rerouteJob = scope.launch {
             try {
                 // M1 / M2 / M3-T3：偏航重算只帶剩餘未達停靠點，略過快取並扣一次 FALLBACK_REROUTE 額度
@@ -382,6 +393,7 @@ class FallbackNavigationEngine(
                         options.firstOrNull()?.let { newRoute ->
                             follower.setRoute(newRoute, nowMs = nowProvider(), waypoints = latestRemainingStops)
                             _remainingWaypoints.value = latestRemainingStops
+                            _cameraRouteSteps.value = newRoute.steps
                             _activeRoutePolyline.value = extractRoutePolyline(newRoute)
                             // m13：重算後重設語音步驟索引與距離門檻，確保第一個指示正常播報
                             resetSpeechTracking()
@@ -398,6 +410,7 @@ class FallbackNavigationEngine(
             } catch (e: CancellationException) {
                 throw e
             } finally {
+                _cameraRoutePending.value = false
                 rerouteInFlight.set(false)
             }
         }
@@ -445,6 +458,8 @@ class FallbackNavigationEngine(
     }
 
     private fun extractRoutePolyline(option: RouteOption): List<GeoPoint> {
+        val detailed = option.steps.map { it.encodedPolyline?.let(FallbackRouteFollower::decodePolyline).orEmpty() }
+        if (detailed.isNotEmpty() && detailed.all { it.size >= 2 }) return detailed.flatten()
         val decoded = FallbackRouteFollower.decodePolyline(option.encodedPolyline)
         if (decoded.isNotEmpty()) return decoded
         if (option.steps.isEmpty()) return emptyList()

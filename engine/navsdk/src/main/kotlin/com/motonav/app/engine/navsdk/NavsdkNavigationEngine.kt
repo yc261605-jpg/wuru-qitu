@@ -25,6 +25,7 @@ import com.motonav.app.core.navapi.DiagnosticStepResult
 import com.motonav.app.core.navapi.EngineCapabilities
 import com.motonav.app.core.navapi.EngineError
 import com.motonav.app.core.navapi.EngineState
+import com.motonav.app.core.navapi.CameraRoadInstruction
 import com.motonav.app.core.navapi.NavigationEngine
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -60,6 +61,12 @@ class NavsdkNavigationEngine(
     private val _guidance = MutableStateFlow<GuidanceState?>(null)
     override val guidance: StateFlow<GuidanceState?> = _guidance.asStateFlow()
 
+    private val _cameraRoadInstructions = MutableStateFlow<List<CameraRoadInstruction>>(emptyList())
+    override val cameraRoadInstructions = _cameraRoadInstructions.asStateFlow()
+    private val _cameraRouteRevision = MutableStateFlow(0L)
+    override val cameraRouteRevision = _cameraRouteRevision.asStateFlow()
+    private val _cameraRoutePending = MutableStateFlow(false)
+    override val cameraRoutePending: StateFlow<Boolean> = _cameraRoutePending.asStateFlow()
     private val _activeRoutePolyline = MutableStateFlow<List<GeoPoint>>(emptyList())
     override val activeRoutePolyline: StateFlow<List<GeoPoint>> = _activeRoutePolyline.asStateFlow()
 
@@ -68,9 +75,12 @@ class NavsdkNavigationEngine(
     }
 
     private fun updateActiveRoute(nav: Navigator) {
-        val points = nav.currentRouteSegment?.latLngs.orEmpty()
+        val points = nav.routeSegments.orEmpty().flatMap { it.latLngs.orEmpty() }
+            .ifEmpty { nav.currentRouteSegment?.latLngs.orEmpty() }
         if (points.size >= 2) {
             _activeRoutePolyline.value = points.map { GeoPoint(it.latitude, it.longitude) }
+            _cameraRouteRevision.value++
+            _cameraRoutePending.value = false
         }
     }
 
@@ -124,6 +134,20 @@ class NavsdkNavigationEngine(
 
     private val navInfoListener: (NavInfo) -> Unit = { navInfo ->
         if (_state.value is EngineState.Guiding) {
+            val currentStep = navInfo.currentStep
+            val distanceToStep = navInfo.distanceToCurrentStepMeters
+            if (!cameraRoutePending.value && currentStep != null && distanceToStep != null) {
+                _cameraRoadInstructions.value = buildList {
+                    var distance = distanceToStep
+                    val steps = listOf(currentStep) + navInfo.remainingSteps.orEmpty()
+                        .filter { it.stepNumber != currentStep.stepNumber }
+                    for ((index, step) in steps.withIndex()) {
+                        if (index > 0) distance += step.distanceFromPrevStepMeters ?: break
+                        val name = step.simpleRoadName?.takeIf(String::isNotBlank) ?: step.fullRoadName.orEmpty()
+                        add(CameraRoadInstruction(distance, name))
+                    }
+                }
+            }
             val mapped = NavsdkManeuverMapper.toGuidanceState(
                 navInfo = navInfo,
                 previousStepNumber = lastStepNumber,
@@ -181,6 +205,9 @@ class NavsdkNavigationEngine(
     }
 
     private val reroutingListener = Navigator.ReroutingListener {
+        _cameraRoadInstructions.value = emptyList()
+        _cameraRoutePending.value = true
+        _cameraRouteRevision.value++
         val current = _guidance.value
         val now = System.currentTimeMillis()
         _guidance.value = (current ?: GuidanceState(
@@ -331,7 +358,7 @@ class NavsdkNavigationEngine(
             nav.registerServiceForNavUpdates(
                 application.packageName,
                 NavsdkTurnByTurnService::class.java.name,
-                1,
+                12,
             )
         }
         nav.setAudioGuidance(
@@ -685,7 +712,9 @@ class NavsdkNavigationEngine(
                 }
             }
         }
+        _cameraRoadInstructions.value = emptyList()
         _activeRoutePolyline.value = emptyList()
+        _cameraRoutePending.value = false
         activeDestName = null
         lastStepNumber = null
         lastStepChangedAtMs = 0L

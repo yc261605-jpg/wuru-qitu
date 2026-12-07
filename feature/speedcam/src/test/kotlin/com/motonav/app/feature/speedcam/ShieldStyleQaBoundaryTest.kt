@@ -220,6 +220,7 @@ class ShieldStyleQaBoundaryTest {
         )
         arbiter.enqueueAlertEvent(AlertEvent.Approach(cam, 450, 500))
         arbiter.enqueueAlertEvent(AlertEvent.Overspeed(cam, 220, 66, 50))
+        testScheduler.advanceUntilIdle()
         arbiter.enqueueAlertEvent(AlertEvent.PassedChime(cam))
         testScheduler.advanceUntilIdle()
         assertEquals(

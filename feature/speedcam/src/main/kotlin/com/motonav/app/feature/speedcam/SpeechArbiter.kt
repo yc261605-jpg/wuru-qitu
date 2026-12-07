@@ -16,6 +16,12 @@ import com.motonav.app.core.model.SectionSpeedEvent
 import com.motonav.app.core.model.SpeedCamAlertPreferences
 import kotlinx.coroutines.CancellableContinuation
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
@@ -65,6 +71,9 @@ data class SpeechItem(
     val replaceGroupKey: String? = null,
     /** 供通過／清除時精準移除尚未播出的倒數 */
     val cameraId: Long? = null,
+    internal val overspeedKey: String? = null,
+    internal val routeIsCurrent: (() -> Boolean)? = null,
+    internal val queueGeneration: Long = 0L,
     internal val cameraAudioGeneration: Long = 0L,
 ) : Comparable<SpeechItem> {
     override fun compareTo(other: SpeechItem): Int {
@@ -109,6 +118,7 @@ class SpeechArbiter(
     private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Default),
     private val speakTimeoutMs: Long = DEFAULT_SPEAK_TIMEOUT_MS,
     private val preferencesProvider: () -> SpeedCamAlertPreferences = { SpeedCamAlertPreferences() },
+    private val cameraRouteGuard: () -> (() -> Boolean) = { { true } },
 ) {
     private val queueMutex = Mutex()
     private val queue = PriorityQueue<SpeechItem>()
@@ -117,18 +127,41 @@ class SpeechArbiter(
     private val cameraAudioGenerations = ConcurrentHashMap<Long, Long>()
     @Volatile
     private var playingItem: SpeechItem? = null
+    private var playback: Job? = null
+    private val deliveredTones: MutableSet<String> = ConcurrentHashMap.newKeySet()
+    private val activeTones: MutableSet<String> = ConcurrentHashMap.newKeySet()
+    private val sectionKeys = ConcurrentHashMap<Long, String>()
+    private val fixedKeys = ConcurrentHashMap<Long, String>()
+    private val fixedSequence = AtomicLong(0L)
 
     private fun audioGeneration(cameraId: Long?): Long =
         cameraId?.let(cameraAudioGenerations::get) ?: 0L
 
     private fun cameraAudioIsCurrent(item: SpeechItem): Boolean =
-        audioGeneration(item.cameraId) == item.cameraAudioGeneration
+        audioGeneration(item.cameraId) == item.cameraAudioGeneration &&
+            item.queueGeneration == clearGeneration.get() &&
+            item.routeIsCurrent?.invoke() != false &&
+            (item.overspeedKey == null || item.overspeedKey in activeTones && item.overspeedKey !in deliveredTones)
+
+    suspend fun cancelStaleRouteCameraAudio() {
+        queueMutex.withLock {
+            queue.removeAll { it.routeIsCurrent?.invoke() == false }
+            if (playingItem?.routeIsCurrent?.invoke() == false) {
+                playback?.cancel()
+                speechSink.stopImmediate()
+            }
+        }
+    }
 
     suspend fun cancelCameraAudio(cameraId: Long) {
         queueMutex.withLock {
             cameraAudioGenerations.merge(cameraId, 1L, Long::plus)
+            endFixedTone(cameraId)
             queue.removeAll { it.cameraId == cameraId }
-            if (playingItem?.cameraId == cameraId) speechSink.stopImmediate()
+            if (playingItem?.cameraId == cameraId) {
+                playback?.cancel()
+                speechSink.stopImmediate()
+            }
         }
     }
 
@@ -137,9 +170,6 @@ class SpeechArbiter(
 
     /** 區間起點已改播「進入區間測速」，抑制其下一次一般通過提示 */
     private val suppressedPassedCameraIds: MutableSet<Long> = ConcurrentHashMap.newKeySet()
-
-    @Volatile
-    private var lastSectionOverspeedSpeechAtMs: Long? = null
 
     @Volatile
     private var voiceEnabled: Boolean = true
@@ -192,34 +222,22 @@ class SpeechArbiter(
             }
             is AlertEvent.Overspeed -> {
                 overspeedTriggeredCameraIds.add(event.camera.id)
-                if (!event.playAudio || !prefs.overspeedToneEnabled) return
-                // ③ 首次進入超速：立即急促雙嗶 + 短語音「超速」（v1.8.0 精簡；短語音受轉彎避讓保護）
-                enqueue(
-                    SpeechItem(
-                        priority = SpeechPriority.OVERSPEED_BEEP,
-                        text = "",
-                        isToneOnly = true,
-                        cueTone = ToneKind.OVERSPEED_BEEP,
-                        enqueuedAtMs = now,
-                        maxDelayMs = MAX_OVERSPEED_BEEP_DELAY_MS,
-                        cameraId = event.camera.id,
-                    ),
-                )
-                enqueue(
-                    SpeechItem(
-                        priority = SpeechPriority.CAMERA_ALERT,
-                        text = SpeechTexts.OVERSPEED,
-                        cueTone = null,
-                        enqueuedAtMs = now,
-                        maxDelayMs = MAX_CAMERA_DELAY_MS,
-                        cameraId = event.camera.id,
-                    ),
-                )
+                if (event.playAudio && prefs.overspeedToneEnabled) {
+                    val id = event.camera.id
+                    val key = fixedKeys.getOrPut(id) { "fixed:$id:${fixedSequence.incrementAndGet()}" }
+                    enqueueOverspeed(key, id, SpeechTexts.OVERSPEED, now)
+                }
             }
-            is AlertEvent.OverspeedPulse -> Unit
+            is AlertEvent.OverspeedPulse -> {
+                val key = fixedKeys[event.camera.id] ?: return
+                if (prefs.overspeedToneEnabled && key in activeTones) {
+                    enqueueOverspeed(key, event.camera.id, SpeechTexts.OVERSPEED, now)
+                }
+            }
             is AlertEvent.PassedChime -> {
                 // ④ 安全通過：單次 AudioFocus 內連播「通過叮咚 → 已通過」，兩開關可各自關閉
                 // QA P2-1：OVERSPEED_ONLY 下僅對「曾觸發超速警示」的測速點播放；其餘靜默解除
+                endFixedTone(event.camera.id)
                 removeQueuedCountdowns(event.camera.id)
                 val wasOverspeed = overspeedTriggeredCameraIds.remove(event.camera.id)
                 if (suppressedPassedCameraIds.remove(event.camera.id)) return
@@ -228,6 +246,7 @@ class SpeechArbiter(
             }
             is AlertEvent.Cleared -> {
                 removeQueuedCountdowns(event.cameraId)
+                fixedKeys[event.cameraId]?.let(activeTones::remove)
                 overspeedTriggeredCameraIds.remove(event.cameraId)
             }
             is AlertEvent.ApproachingProgress -> {
@@ -236,7 +255,7 @@ class SpeechArbiter(
                 if (event.stepBucketM !in COUNTDOWN_PROGRESS_BUCKETS_M) return
                 enqueueCountdown(event.camera.id, event.stepBucketM, now)
             }
-            is AlertEvent.OverspeedCleared -> Unit
+            is AlertEvent.OverspeedCleared -> { fixedKeys[event.cameraId]?.let(activeTones::remove) }
         }
     }
 
@@ -248,7 +267,7 @@ class SpeechArbiter(
 
         when (event) {
             is SectionSpeedEvent.Entered -> {
-                lastSectionOverspeedSpeechAtMs = null
+                sectionKeys[event.state.camera.id] = sectionKey(event.state.camera.id, event.state.enteredAtMs)
                 if (prefs.triggerMode == AlertTriggerMode.OVERSPEED_ONLY) return
                 suppressNextPassedVoiceForCamera(event.state.camera.id)
                 enqueue(
@@ -263,36 +282,48 @@ class SpeechArbiter(
             }
             is SectionSpeedEvent.AverageOverspeed -> {
                 if (!event.playAudio || !prefs.overspeedToneEnabled) return
-                val last = lastSectionOverspeedSpeechAtMs
-                if (last != null && now - last < SECTION_OVERSPEED_COOLDOWN_MS) return
-                lastSectionOverspeedSpeechAtMs = now
-                enqueue(
-                    SpeechItem(
-                        priority = SpeechPriority.OVERSPEED_BEEP,
-                        text = "",
-                        isToneOnly = true,
-                        cueTone = ToneKind.OVERSPEED_BEEP,
-                        enqueuedAtMs = now,
-                        cameraId = event.state.camera.id,
-                        maxDelayMs = MAX_OVERSPEED_BEEP_DELAY_MS,
-                    ),
-                )
-                enqueue(
-                    SpeechItem(
-                        priority = SpeechPriority.CAMERA_ALERT,
-                        text = SpeechTexts.SECTION_AVERAGE_OVERSPEED,
-                        enqueuedAtMs = now,
-                        cameraId = event.state.camera.id,
-                    ),
-                )
+                val id = event.state.camera.id
+                val key = sectionKeys.getOrPut(id) { sectionKey(id, event.state.enteredAtMs) }
+                enqueueOverspeed(key, id, SpeechTexts.SECTION_AVERAGE_OVERSPEED, now)
             }
             is SectionSpeedEvent.Completed -> {
+                endSectionTone(event.camera.id)
                 event.endCameraId?.let { suppressNextPassedVoiceForCamera(it) }
-                enqueuePassed(SpeechTexts.SECTION_COMPLETED, prefs, now, cameraId = null, MAX_CAMERA_DELAY_MS)
+                enqueuePassed(SpeechTexts.SECTION_COMPLETED, prefs, now, cameraId = event.camera.id, MAX_CAMERA_DELAY_MS)
             }
-            is SectionSpeedEvent.AverageOverspeedCleared,
-            is SectionSpeedEvent.Cancelled -> Unit
+            is SectionSpeedEvent.AverageOverspeedCleared -> { sectionKeys[event.cameraId]?.let(activeTones::remove) }
+            is SectionSpeedEvent.Cancelled -> endSectionTone(event.cameraId)
         }
+    }
+
+    private fun sectionKey(cameraId: Long, enteredAtMs: Long) = "section:$cameraId:$enteredAtMs"
+
+    private fun endFixedTone(cameraId: Long) {
+        val key = fixedKeys.remove(cameraId) ?: return
+        activeTones.remove(key)
+        deliveredTones.remove(key)
+    }
+
+    private fun endSectionTone(cameraId: Long) {
+        val key = sectionKeys.remove(cameraId) ?: return
+        activeTones.remove(key)
+        deliveredTones.remove(key)
+    }
+
+    private fun enqueueOverspeed(key: String, cameraId: Long, spokenAlert: String, now: Long) {
+        if (key in deliveredTones) return
+        activeTones.add(key)
+        enqueue(SpeechItem(
+            priority = SpeechPriority.OVERSPEED_BEEP,
+            text = spokenAlert,
+            isToneOnly = true,
+            cueTone = ToneKind.OVERSPEED_BEEP,
+            enqueuedAtMs = now,
+            maxDelayMs = MAX_OVERSPEED_BEEP_DELAY_MS,
+            replaceGroupKey = key,
+            cameraId = cameraId,
+            overspeedKey = key,
+        ))
     }
 
     fun suppressNextPassedVoiceForCamera(cameraId: Long) {
@@ -359,7 +390,11 @@ class SpeechArbiter(
     fun enqueue(item: SpeechItem) {
         if (!voiceEnabled || suppressed) return
         val enqueueGen = clearGeneration.get()
-        val taggedItem = item.copy(cameraAudioGeneration = audioGeneration(item.cameraId))
+        val taggedItem = item.copy(
+            cameraAudioGeneration = audioGeneration(item.cameraId),
+            queueGeneration = enqueueGen,
+            routeIsCurrent = if (item.cameraId != null) cameraRouteGuard() else null,
+        )
         scope.launch {
             queueMutex.withLock {
                 if (clearGeneration.get() != enqueueGen || !voiceEnabled || suppressed) {
@@ -471,20 +506,42 @@ class SpeechArbiter(
             val effectiveTone = next.cueTone ?: if (next.isToneOnly) ToneKind.OVERSPEED_BEEP else null
             val shouldSpeakText = !next.isToneOnly && next.text.isNotBlank()
 
-            playingItem = next
             try {
-                if (!cameraAudioIsCurrent(next)) continue
-                // B4：外層加 withTimeoutOrNull 防 TTS/音效異常卡死；單次 AudioFocus 內連播叮咚＋語音；finally 必釋放焦點
-                val result = withTimeoutOrNull(speakTimeoutMs) {
-                    var ok = true
-                    if (effectiveTone != null) {
-                        ok = speechSink.playTone(effectiveTone)
+                val result = coroutineScope {
+                    val work = queueMutex.withLock {
+                        if (!cameraAudioIsCurrent(next)) return@withLock null
+                        playingItem = next
+                        async(start = CoroutineStart.UNDISPATCHED) {
+                            withTimeoutOrNull(speakTimeoutMs) {
+                                var ok = true
+                                if (effectiveTone != null) {
+                                    ok = speechSink.playTone(effectiveTone)
+                                    val key = next.overspeedKey
+                                    val id = next.cameraId
+                                    if (ok && key != null && id != null && (fixedKeys[id] == key || sectionKeys[id] == key)) {
+                                        deliveredTones.add(key)
+                                        if (key in activeTones && next.routeIsCurrent?.invoke() != false) enqueue(SpeechItem(
+                                            priority = SpeechPriority.CAMERA_ALERT,
+                                            text = next.text,
+                                            enqueuedAtMs = nowProvider(),
+                                            cameraId = next.cameraId,
+                                        ))
+                                    }
+                                }
+                                if (shouldSpeakText && voiceEnabled && !suppressed && cameraAudioIsCurrent(next)) {
+                                    val spoke = speechSink.speakText(next.text, next.id)
+                                    ok = if (effectiveTone != null) (ok || spoke) else spoke
+                                }
+                                ok
+                            }
+                        }.also { playback = it }
                     }
-                    if (shouldSpeakText && voiceEnabled && !suppressed && cameraAudioIsCurrent(next)) {
-                        val spoke = speechSink.speakText(next.text, next.id)
-                        ok = if (effectiveTone != null) (ok || spoke) else spoke
+                    try {
+                        work?.await()
+                    } catch (_: CancellationException) {
+                        currentCoroutineContext().ensureActive()
+                        false
                     }
-                    ok
                 }
                 when (result) {
                     true -> {
@@ -506,7 +563,10 @@ class SpeechArbiter(
                     }
                 }
             } finally {
-                playingItem = null
+                queueMutex.withLock {
+                    playingItem = null
+                    playback = null
+                }
                 audioFocusGateway.abandonNavigationFocus()
             }
         }
@@ -515,7 +575,10 @@ class SpeechArbiter(
     fun resetTripState() {
         overspeedTriggeredCameraIds.clear()
         suppressedPassedCameraIds.clear()
-        lastSectionOverspeedSpeechAtMs = null
+        deliveredTones.clear()
+        activeTones.clear()
+        sectionKeys.clear()
+        fixedKeys.clear()
         clearQueueAndStop()
     }
 
@@ -577,6 +640,7 @@ class SpeechArbiter(
             scope: CoroutineScope,
             preferencesProvider: () -> SpeedCamAlertPreferences = { SpeedCamAlertPreferences() },
             audioPreferencesProvider: () -> AudioAlertPreferences = { AudioAlertPreferences() },
+            cameraRouteGuard: () -> (() -> Boolean) = { { true } },
         ): SpeechArbiter {
             val appCtx = context.applicationContext
             return SpeechArbiter(
@@ -589,6 +653,7 @@ class SpeechArbiter(
                 guidanceProvider = guidanceProvider,
                 scope = scope,
                 preferencesProvider = preferencesProvider,
+                cameraRouteGuard = cameraRouteGuard,
             )
         }
     }

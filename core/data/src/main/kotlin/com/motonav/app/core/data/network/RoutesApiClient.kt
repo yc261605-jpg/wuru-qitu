@@ -134,6 +134,7 @@ class RoutesApiClient(
                     }
                 }
                 put("travelMode", "TWO_WHEELER")
+                put("polylineQuality", "HIGH_QUALITY")
                 put("routingPreference", "TRAFFIC_AWARE")
                 putJsonObject("routeModifiers") {
                     put("avoidHighways", avoidHighways)

@@ -88,7 +88,7 @@ class SectionSpeedTrackerTest {
         assertTrue("起步 5 秒內不判超速", events.isEmpty())
         val later = drive(tracker, 78.0, 5..30)
         assertEquals(
-            listOf(true, false),
+            listOf(true, true),
             later.filterIsInstance<SectionSpeedEvent.AverageOverspeed>().map { it.playAudio },
         )
         val state = tracker.state!!
