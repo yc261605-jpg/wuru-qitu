@@ -1,5 +1,7 @@
 # 誤入騎圖
 
+📖 **[使用說明書（安裝、申請 Google 金鑰、費用、常見問題）](docs/使用說明書.md)**
+
 LibraRay 開發的 Android 機車導航與測速提醒 App，支援 Android Auto。
 
 - 機車路線規劃與逐向導航
