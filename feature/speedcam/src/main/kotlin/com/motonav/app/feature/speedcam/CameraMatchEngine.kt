@@ -148,6 +148,7 @@ class CameraMatchEngine(
         currentRoadName: String? = null,
         roadSpans: List<CameraRoadMatcher.RoadSpan> = emptyList(),
         routeUpdating: Boolean = false,
+        requireRoadName: Boolean = false,
     ): EvaluationResult {
         val speedKmh = (fix.speedMps?.toDouble() ?: 0.0) * 3.6
         val isLowSpeed = speedKmh < config.lowSpeedThresholdKmh
@@ -213,7 +214,7 @@ class CameraMatchEngine(
                 cameraProjection != null && matchesRouteCamera(camera, cameraProjection, roadSpans)
             } else {
                 effectiveHeading != null && matchesCameraDirection(camera, effectiveHeading) &&
-                    (!matchCruiseRoad || matchesCruiseCamera(camera, currentRoadName, directDistanceM, forwardDiff))
+                    (!matchCruiseRoad || matchesCruiseCamera(camera, currentRoadName, directDistanceM, forwardDiff, requireRoadName))
             }
             if (route != null && (alongRoute == null || !headingMatches)) continue
             val distM = alongRoute?.coerceAtLeast(0.0) ?: directDistanceM
@@ -545,17 +546,18 @@ class CameraMatchEngine(
         projection: CameraRoadMatcher.Projection,
         roads: List<CameraRoadMatcher.RoadSpan>,
     ): Boolean {
-        val matchesName = CameraRoadMatcher.sameRoad(camera.address, roads.firstOrNull {
-            projection.distanceAlongM >= it.startM && projection.distanceAlongM < it.endM
-        }?.name)
+        val match = CameraRoadMatcher.roadMatch(camera.address, CameraRoadMatcher.roadAt(roads, projection.distanceAlongM))
         if (hasBearing(camera)) {
-            return matchesName != false && projection.offsetM <= CameraRoadMatcher.DIRECTED_OFFSET_M &&
+            return match != CameraRoadMatcher.RoadMatch.DIFFERENT &&
+                projection.offsetM <= CameraRoadMatcher.DIRECTED_OFFSET_M &&
                 matchesCameraDirection(camera, projection.heading)
         }
-        return when (matchesName) {
-            true -> projection.offsetM <= CameraRoadMatcher.DIRECTED_OFFSET_M
-            false -> false
-            null -> projection.offsetM <= CameraRoadMatcher.ROAD_OFFSET_M
+        // 無方向的測速點：只有地址主路名確定相同才放寬到 30 m；只靠路口地址的其他路名比對到時維持 12 m
+        return when (match) {
+            CameraRoadMatcher.RoadMatch.SAME -> projection.offsetM <= CameraRoadMatcher.DIRECTED_OFFSET_M
+            CameraRoadMatcher.RoadMatch.JUNCTION,
+            CameraRoadMatcher.RoadMatch.UNCERTAIN -> projection.offsetM <= CameraRoadMatcher.ROAD_OFFSET_M
+            CameraRoadMatcher.RoadMatch.DIFFERENT -> false
         }
     }
 
@@ -563,11 +565,21 @@ class CameraMatchEngine(
         camera.directionMode != DirectionMode.ALL &&
             (camera.primaryBearing != null || camera.secondaryBearing != null)
 
-    private fun matchesCruiseCamera(camera: SpeedCamera, road: String?, distanceM: Double, angle: Double): Boolean =
+    /**
+     * 巡航比對：方向＋路名。[requireRoadName] 為 true（導航改道失敗、等待回到原路線期間）時，
+     * 路名必須確定相同才提醒，不以幾何距離補判。
+     */
+    private fun matchesCruiseCamera(
+        camera: SpeedCamera,
+        road: String?,
+        distanceM: Double,
+        angle: Double,
+        requireRoadName: Boolean,
+    ): Boolean =
         when (CameraRoadMatcher.sameRoad(camera.address, road)) {
             true -> true
             false -> false
-            null -> {
+            null -> !requireRoadName && run {
                 val maxOffset = if (hasBearing(camera)) 15.0 else CameraRoadMatcher.ROAD_OFFSET_M
                 distanceM * kotlin.math.sin(Math.toRadians(angle.coerceAtMost(90.0))) <= maxOffset
             }

@@ -214,7 +214,7 @@ class V192SpeedCameraBoundaryTest {
         val original = CameraRoadMatcher(listOf(origin, north(1300.0)))
         val shared = CameraRoadMatcher(listOf(north(100.0), north(1300.0)))
         val exit = CameraRoadMatcher(listOf(north(100.0), north(500.0), east(north(500.0), 800.0)))
-        val wrongRoad = listOf(CameraRoadMatcher.RoadSpan(0.0, 1300.0, "中正路"))
+        val wrongRoad = listOf(CameraRoadMatcher.RoadSpan(0.0, 1300.0, "台3線"))
         assertTrue(tracker.routeStillCoversSection(original, shared, north(100.0), finish, emptyList()))
         assertFalse(tracker.routeStillCoversSection(original, exit, north(100.0), finish, emptyList()))
         assertFalse(tracker.routeStillCoversSection(original, shared, north(100.0), finish, wrongRoad))
@@ -372,7 +372,9 @@ class V192SpeedCameraBoundaryTest {
     @Test
     fun roadNamesPreserveLanesAndMatchEitherRoadAtADeclaredJunction() {
         assertEquals(false, CameraRoadMatcher.sameRoad("台灣大道四段123巷6弄", "台灣大道四段"))
-        assertEquals(false, CameraRoadMatcher.sameRoad("台灣大道四段", "台灣大道五段"))
+        // Review A: same road, different section is uncertain, never "definitely different".
+        assertNull(CameraRoadMatcher.sameRoad("台灣大道四段", "台灣大道五段"))
+        assertEquals(false, CameraRoadMatcher.sameRoad("台灣大道四段", "中港路"))
         assertEquals(true, CameraRoadMatcher.sameRoad("臺灣大道４段與東大路一段交叉口", "東大路"))
         assertEquals(true, CameraRoadMatcher.sameRoad("台３線", "3線"))
         assertEquals(true, CameraRoadMatcher.sameRoad("臺灣大道四段東大路一段路口", "東大路"))

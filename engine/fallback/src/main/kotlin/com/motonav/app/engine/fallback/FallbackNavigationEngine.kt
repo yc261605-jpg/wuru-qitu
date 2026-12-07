@@ -85,6 +85,7 @@ class FallbackNavigationEngine(
     /** NB1：僅記錄來自 locationProvider 的真實定位（絕不含模擬座標），算路起點須再經 30 秒新鮮度檢查 */
     @Volatile
     private var lastRealFix: GeoFix? = null
+    private var backOnRouteSamples = 0
 
     @Volatile
     private var voiceEnabled: Boolean = true
@@ -295,6 +296,8 @@ class FallbackNavigationEngine(
                 // M3：重算改由獨立協程非同步執行＋in-flight 旗標，絕不阻塞共用定位串流
                 if (update.shouldReroute) {
                     launchRerouteAsync(fix.point, myGen)
+                } else {
+                    restoreRouteIfBack(update, fix)
                 }
             }
         }
@@ -358,7 +361,10 @@ class FallbackNavigationEngine(
             rerouteInFlight.set(false)
             return
         }
-        val pending = _cameraRouteState.value.let { it.copy(revision = it.revision + 1, pending = true) }
+        backOnRouteSamples = 0
+        val pending = _cameraRouteState.value.let {
+            it.copy(revision = it.revision + 1, pending = true, rerouteFailed = false)
+        }
         _cameraRouteState.value = pending
         rerouteJob = scope.launch {
             try {
@@ -404,8 +410,32 @@ class FallbackNavigationEngine(
                 throw e
             } finally {
                 rerouteInFlight.set(false)
+                // 改道沒有套用新路線（離線、配額、結果作廢）：保留原路線，等騎回原路線再恢復測速提醒
+                if (tripGeneration.get() == myGen && _state.value is EngineState.Guiding) {
+                    _cameraRouteState.compareAndSet(
+                        pending,
+                        pending.copy(revision = pending.revision + 1, rerouteFailed = true),
+                    )
+                }
             }
         }
+    }
+
+    /** 改道失敗後，連續 [BACK_ON_ROUTE_SAMPLES] 筆定位回到原路線上，就重新發布原路線。 */
+    private fun restoreRouteIfBack(update: FallbackRouteFollower.FollowUpdate, fix: GeoFix) {
+        val failed = _cameraRouteState.value
+        if (!failed.rerouteFailed || rerouteInFlight.get()) {
+            backOnRouteSamples = 0
+            return
+        }
+        val onRoute = fix.accuracyM <= BACK_ON_ROUTE_MAX_ACCURACY_M && update.lateralDeviationM <= BACK_ON_ROUTE_M
+        backOnRouteSamples = if (onRoute) backOnRouteSamples + 1 else 0
+        if (backOnRouteSamples < BACK_ON_ROUTE_SAMPLES || failed.points.size < 2) return
+        backOnRouteSamples = 0
+        _cameraRouteState.compareAndSet(
+            failed,
+            CameraRouteState(failed.revision + 1, points = failed.points, steps = failed.steps),
+        )
     }
 
     private fun notifyRerouteDenied(reason: String) {
@@ -489,5 +519,8 @@ class FallbackNavigationEngine(
     companion object {
         private const val REROUTE_DENIED_NOTICE_COOLDOWN_MS: Long = 30_000L
         private const val WAYPOINT_BANNER_MS: Long = 3_000L
+        private const val BACK_ON_ROUTE_SAMPLES = 3
+        private const val BACK_ON_ROUTE_M = 25.0
+        private const val BACK_ON_ROUTE_MAX_ACCURACY_M = 25f
     }
 }

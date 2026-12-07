@@ -25,6 +25,9 @@ class CameraRoadMatcher(points: List<GeoPoint>) {
 
     data class RoadSpan(val startM: Double, val endM: Double, val name: String)
 
+    /** 測速點地址與道路名稱的比對結果；[JUNCTION] 表示只靠路口地址裡的其他路名比對到。 */
+    enum class RoadMatch { SAME, JUNCTION, UNCERTAIN, DIFFERENT }
+
     private val segments = buildList {
         var distanceAlongM = 0.0
         for ((start, end) in points.zipWithNext()) {
@@ -63,10 +66,18 @@ class CameraRoadMatcher(points: List<GeoPoint>) {
         const val PASSED_PROGRESS_M = 15.0
         const val PASSED_AT_ROUTE_END_M = 3.0
 
-        private val routeNumber = Regex("""(?:(台|縣道|市道|國道)(\d+[甲乙丙丁]?)線?|(\d+[甲乙丙丁]?)線)(?![\d.])""")
+        /** 反查（Geocoder）路名只代表目前位置附近：前後各 80 m。 */
+        const val LOOKUP_SPAN_M = 80.0
+
+        private val routeNumber = Regex(
+            """(台|縣道|市道|國道)(\d+)(?![\d.])([甲乙丙丁])?[線號]?|(\d+)(?![\d.])([甲乙丙丁])?(縣道|市道|線)""",
+        )
+        private val routePrefix = Regex("""^(?:省道|(?:東西向|南北向)?快速(?:道路|公路))(?=台|\d)""")
         private val street = Regex("""([\p{IsHan}A-Za-z0-9]+?(?:大道|路|街|道))([一二三四五六七八九十百零〇\d]+段)?(\d+巷)?(\d+弄)?""")
-        private val districtPrefix = Regex("""^.{2,3}[縣市](?:.{1,4}[區鄉鎮市])?|^.{1,4}[區鄉鎮]""")
+        private val districtPrefix = Regex("""^\p{IsHan}{2,3}[縣市](?:\p{IsHan}{1,4}[區鄉鎮市])?|^\p{IsHan}{1,4}[區鄉鎮]""")
         private val junction = Regex("""(?:與|及|交會|交叉|近|往|/|、|[()])""")
+        private val notStreets = setOf("道路", "公路", "省道", "國道", "縣道", "市道", "快速道")
+        private val localRouteKinds = setOf("縣道", "市道")
         private val digits = "零一二三四五六七八九"
 
         private data class Name(
@@ -77,18 +88,52 @@ class CameraRoadMatcher(points: List<GeoPoint>) {
             val alley: String? = null,
             val lane: String? = null,
         ) {
-            fun matches(other: Name): Boolean = base == other.base && alley == other.alley && lane == other.lane &&
-                (section == null || other.section == null || section == other.section) &&
-                (qualifier == null || other.qualifier == null || qualifier == other.qualifier)
+            val numbered: Boolean get() = base.startsWith("route:")
+
+            /** true＝同一條路；false＝確定不同；null＝無法判斷，交給幾何。 */
+            fun relation(other: Name): Boolean? {
+                if (numbered != other.numbered) return null
+                if (base != other.base) return false
+                if (numbered) {
+                    if (qualifier == null || other.qualifier == null || qualifier == other.qualifier) return true
+                    return if (qualifier in localRouteKinds && other.qualifier in localRouteKinds) null else false
+                }
+                if (alley != other.alley || lane != other.lane) return false
+                if (section != null && other.section != null && section != other.section) return null
+                return true
+            }
         }
 
         fun roadName(text: String?): String? = names(text).firstOrNull()?.display
 
-        fun sameRoad(first: String?, second: String?): Boolean? {
-            val a = names(first)
-            val b = names(second)
-            if (a.isEmpty() || b.isEmpty()) return null
-            return a.any { left -> b.any(left::matches) }
+        fun sameRoad(first: String?, second: String?): Boolean? = when (roadMatch(first, second)) {
+            RoadMatch.SAME, RoadMatch.JUNCTION -> true
+            RoadMatch.UNCERTAIN -> null
+            RoadMatch.DIFFERENT -> false
+        }
+
+        fun roadMatch(address: String?, road: String?): RoadMatch {
+            val a = names(address)
+            val b = names(road)
+            if (a.isEmpty() || b.isEmpty()) return RoadMatch.UNCERTAIN
+            val relations = a.map { left -> b.map(left::relation) }
+            return when {
+                relations.first().any { it == true } -> RoadMatch.SAME
+                relations.any { row -> row.any { it == true } } -> RoadMatch.JUNCTION
+                relations.any { row -> row.any { it == null } } -> RoadMatch.UNCERTAIN
+                else -> RoadMatch.DIFFERENT
+            }
+        }
+
+        /** 依清單順序取第一個涵蓋 [distanceM] 的路名；SDK 路段排在反查路名之前即為 SDK 優先。 */
+        fun roadAt(roads: List<RoadSpan>, distanceM: Double): String? =
+            roads.firstOrNull { distanceM >= it.startM && distanceM <= it.endM }?.name
+
+        /** SDK 路名優先；反查路名只補在目前位置前後 [LOOKUP_SPAN_M]，排在最後。 */
+        fun withLookupRoad(sdkRoads: List<RoadSpan>, vehicleAlongM: Double, lookupName: String?): List<RoadSpan> {
+            if (lookupName.isNullOrBlank()) return sdkRoads
+            val lookup = RoadSpan((vehicleAlongM - LOOKUP_SPAN_M).coerceAtLeast(0.0), vehicleAlongM + LOOKUP_SPAN_M, lookupName)
+            return sdkRoads + lookup
         }
 
         private fun names(text: String?): List<Name> {
@@ -96,34 +141,47 @@ class CameraRoadMatcher(points: List<GeoPoint>) {
             val compact = Normalizer.normalize(text, Normalizer.Form.NFKC).replace('臺', '台')
                 .filterNot(Char::isWhitespace)
             return compact.split(junction).flatMap { part ->
-                val clean = part.replaceFirst(districtPrefix, "")
-                val first = parseName(clean) ?: return@flatMap emptyList()
-                val remainder = clean.substring(first.second)
-                val second = if (remainder.endsWith("口") && remainder.firstOrNull()?.isDigit() != true) {
-                    parseName(remainder)?.takeIf { remainder.substring(it.second) in setOf("口", "路口") }
-                } else null
-                listOfNotNull(first.first, second?.first)
-            }
+                val clean = part.replaceFirst(districtPrefix, "").replaceFirst(routePrefix, "")
+                buildList {
+                    val startsWithRoute = routeNumber.find(clean)?.range?.first == 0
+                    val first = if (startsWithRoute) null else parseStreet(clean)
+                    first?.let { add(it.first) }
+                    val remainder = first?.let { clean.substring(it.second) }.orEmpty()
+                    if (remainder.endsWith("口") && remainder.firstOrNull()?.isDigit() != true) {
+                        parseStreet(remainder)?.takeIf { remainder.substring(it.second) in setOf("口", "路口") }
+                            ?.let { add(it.first) }
+                    }
+                    // 編號道路可能寫在開頭，也可能夾在地址中（大坑路台29線…、中環路2段台65線…）
+                    routeNumber.findAll(clean).forEach { add(routeName(it)) }
+                }
+            }.distinct()
         }
 
-        private fun parseName(text: String): Pair<Name, Int>? {
-            val numbered = routeNumber.find(text)?.takeIf { it.range.first == 0 }
-            if (numbered != null) {
-                val (_, kind, taggedNumber, bareNumber) = numbered.groupValues
-                val name = Name(numbered.value.removeSuffix("線"), "route:" + taggedNumber.ifEmpty { bareNumber },
-                    qualifier = kind.ifEmpty { null })
-                return name to (numbered.range.last + 1)
-            }
+        private fun routeName(match: MatchResult): Name {
+            val g = match.groupValues
+            val tagged = g[2].isNotEmpty()
+            val id = if (tagged) g[2] + g[3] else g[4] + g[5]
+            val qualifier = if (tagged) g[1] else g[6].takeIf { it != "線" }
+            return Name((qualifier ?: "") + id, "route:$id", qualifier = qualifier)
+        }
+
+        private fun parseStreet(text: String): Pair<Name, Int>? {
             val match = street.find(text)?.takeIf { it.range.first == 0 } ?: return null
             val (_, base, section, alley, lane) = match.groupValues
-            if (base.length < 2 || base == "道路" || base == "公路" || base.endsWith("交流道")) return null
+            if (base.length < 2 || base in notStreets || base.endsWith("交流道")) return null
             val remainder = text.substring(match.range.last + 1)
             if (remainder.startsWith("段") || remainder.startsWith("巷") || remainder.startsWith("弄") ||
                 Regex("""^[一二三四五六七八九十百零〇]+[巷弄]""").containsMatchIn(remainder)
             ) return null
             val number = section.removeSuffix("段")
             val normalizedSection = if (number.isEmpty()) null else sectionNumber(number) ?: return null
-            val name = Name(match.value, base, normalizedSection, alley = alley.ifEmpty { null }, lane = lane.ifEmpty { null })
+            // 「188巷口」是巷子在主線上的路口：測速點在主線，不算巷內
+            val atMouth = remainder.startsWith("口") && alley.isNotEmpty()
+            val name = Name(
+                match.value, base, normalizedSection,
+                alley = alley.ifEmpty { null }?.takeUnless { atMouth },
+                lane = lane.ifEmpty { null }?.takeUnless { atMouth },
+            )
             return name to (match.range.last + 1)
         }
 

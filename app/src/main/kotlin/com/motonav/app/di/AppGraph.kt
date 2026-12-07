@@ -269,7 +269,22 @@ class AppGraph(
 
     private fun cameraAudioRouteGuard(): () -> Boolean {
         val route = cameraRouteNow()
-        return { route?.pending != true && route === cameraRouteNow() }
+        // 改道失敗等待回原路線期間，巡航比對出的提醒照常播放；改道進行中則全部作廢
+        return { (route?.pending != true || route.rerouteFailed) && route === cameraRouteNow() }
+    }
+
+    private var pausedFailedRoute: CameraRouteState? = null
+
+    /** 改道失敗：取消舊路線的測速追蹤與提醒（只做一次），之後改用巡航比對直到原路線恢復。 */
+    // Called with engineMutex held.
+    private suspend fun enterFailedReroutePause(route: CameraRouteState) {
+        if (pausedFailedRoute === route) return
+        pausedFailedRoute = route
+        for (event in cameraMatchEngine.retainOnly(emptySet())) {
+            if (event is AlertEvent.Cleared) speechArbiter.cancelCameraAudio(event.cameraId)
+            _alertEvents.tryEmit(event)
+        }
+        _activeCameraAlert.value = null
     }
 
     private fun cameraRoutePending(): Boolean = cameraRouteNow()?.pending == true
@@ -292,7 +307,11 @@ class AppGraph(
 
         val farEnough = distance >= ROAD_LOOKUP_DISTANCE_M
         val timeReady = previous == null || now - previous.requestedAt >= ROAD_LOOKUP_INTERVAL_MS
-        if ((farEnough || timeReady && now >= roadRetryAfter) && roadLookupJob?.isActive != true) {
+        // 失敗後的 backoff：時間觸發一律遵守；150 m 觸發在連續失敗達上限（視為離線）後也要遵守。
+        // 前幾次失敗可能只是該地點查不到路名，換地點仍立即重查。
+        val backoffDone = now >= roadRetryAfter
+        val distanceRetryAllowed = backoffDone || consecutiveRoadFailures < ROAD_LOOKUP_OFFLINE_FAILURES
+        if ((farEnough && distanceRetryAllowed || timeReady && backoffDone) && roadLookupJob?.isActive != true) {
             val request = RoadRequest(fix, now)
             lastRoadRequest = request
             val version = roadLookupVersion
@@ -308,7 +327,7 @@ class AppGraph(
                 synchronized(this@AppGraph) {
                     if (lastRoadRequest !== request || version != roadLookupVersion) return@synchronized
                     if (road.isNullOrBlank()) {
-                        consecutiveRoadFailures = (consecutiveRoadFailures + 1).coerceAtMost(3)
+                        consecutiveRoadFailures = (consecutiveRoadFailures + 1).coerceAtMost(ROAD_LOOKUP_OFFLINE_FAILURES)
                         roadRetryAfter = SystemClock.elapsedRealtime() + (ROAD_LOOKUP_INTERVAL_MS shl consecutiveRoadFailures)
                     } else {
                         consecutiveRoadFailures = 0
@@ -360,12 +379,7 @@ class AppGraph(
     private fun cameraRoadSpans(route: CameraRoadMatcher, fix: GeoFix, currentRoadName: String?): List<CameraRoadMatcher.RoadSpan> {
         val instructions = navigationEngine.cameraRoadInstructions.value
         val along = route.project(fix.point)?.distanceAlongM ?: return emptyList()
-        return buildList {
-            if (currentRoadName != null) {
-                val firstTurn = instructions.firstOrNull()?.distanceAheadM
-                // With no SDK step, a reverse-geocoded name is evidence only near the current fix.
-                add(CameraRoadMatcher.RoadSpan((along - 15).coerceAtLeast(0.0), along + (firstTurn ?: 80), currentRoadName))
-            }
+        val sdkRoads = buildList {
             instructions.forEachIndexed { index, instruction ->
                 if (instruction.roadName.isBlank()) return@forEachIndexed
                 val end = instructions.getOrNull(index + 1)?.distanceAheadM?.toDouble()
@@ -384,6 +398,8 @@ class AppGraph(
                 }
             }
         }
+        // SDK 路名優先；反查路名只當作目前位置前後 80 m 的佐證
+        return CameraRoadMatcher.withLookupRoad(sdkRoads, along, currentRoadName)
     }
 
     // Called with engineMutex held by both the route and location collectors.
@@ -561,6 +577,7 @@ class AppGraph(
                     speechArbiter.cancelStaleRouteCameraAudio()
                     if (route !== cameraRouteNow()) return@withLock
                     if (route.pending) {
+                        if (route.rerouteFailed) enterFailedReroutePause(route)
                         _activeCameraAlert.value?.let {
                             _alertEvents.tryEmit(AlertEvent.Cleared(it.camera.id, AlertEvent.ClearReason.STOPPED))
                         }
@@ -1162,6 +1179,9 @@ class AppGraph(
             )
             if (simulated && _isTripActive.value) return ignoredEvaluation()
             val routeState = cameraRouteNow()
+            if (routeState?.pending == true && routeState.rerouteFailed) {
+                return evaluateDuringFailedReroute(routeState, fix, nearby, simulated)
+            }
             if (routeState != null && (routeState.pending || routeState.points.size < 2)) return ignoredEvaluation()
             updateCameraRoute(routeState, fix)
             if (routeState !== cameraRouteNow()) return ignoredEvaluation()
@@ -1193,6 +1213,31 @@ class AppGraph(
         return evaluation
     }
 
+    /**
+     * 改道失敗、尚未回到原路線：不完全靜音，改用巡航的方向＋路名比對（路名須確定相同）。
+     * 區間測速暫停，回到原路線後由 [updateCameraRoute] 依原路線恢復。
+     */
+    // Called with engineMutex held.
+    private suspend fun evaluateDuringFailedReroute(
+        routeState: CameraRouteState,
+        fix: GeoFix,
+        nearby: List<SpeedCamera>,
+        simulated: Boolean,
+    ): CameraMatchEngine.EvaluationResult {
+        enterFailedReroutePause(routeState)
+        val road = if (simulated) null else currentRoad(fix)
+        val result = cameraMatchEngine.evaluate(
+            fix, nearby, route = null, matchCruiseRoad = true, currentRoadName = road, requireRoadName = true,
+        )
+        if (routeState !== cameraRouteNow()) return ignoredEvaluation()
+        _activeCameraAlert.value = result.activeAlert
+        for (event in result.events) {
+            _alertEvents.tryEmit(event)
+            speechArbiter.enqueueAlertEvent(event)
+        }
+        return result
+    }
+
     private fun ignoredEvaluation() = CameraMatchEngine.EvaluationResult(
         events = emptyList(),
         activeAlert = null,
@@ -1206,6 +1251,7 @@ class AppGraph(
         const val ROAD_LOOKUP_INTERVAL_MS = 10_000L
         const val ROAD_LOOKUP_TTL_MS = 30_000L
         const val ROAD_LOOKUP_DISTANCE_M = 150.0
+        const val ROAD_LOOKUP_OFFLINE_FAILURES = 3
         const val SIMULATION_STEP_MS: Long = 500L
         const val SECTION_CLOCK_MS: Long = 1_000L
     }

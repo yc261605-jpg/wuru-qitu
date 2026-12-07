@@ -133,21 +133,24 @@ class SectionSpeedTracker {
         val oldEnd = original.project(finish) ?: return false
         val newCurrent = replacement.project(current) ?: return false
         val newEnd = replacement.project(finish) ?: return false
-        if (newEnd.offsetM > REROUTE_SECTION_OFFSET_M ||
+        val endRoad = CameraRoadMatcher.sameRoad(active.camera.address, CameraRoadMatcher.roadAt(roads, newEnd.distanceAlongM))
+        if (endRoad == false) return false
+        // 終點測速點本身可能設在路側：路名相同或無法判斷時容許離中心線 30 m
+        if (newEnd.offsetM > REROUTE_SECTION_END_OFFSET_M ||
             newCurrent.offsetM > REROUTE_SECTION_OFFSET_M ||
             newEnd.distanceAlongM <= newCurrent.distanceAlongM ||
             oldEnd.distanceAlongM <= oldCurrent.distanceAlongM
         ) return false
-        val routeRoad = roads.firstOrNull { newEnd.distanceAlongM in it.startM..it.endM }?.name
-        if (CameraRoadMatcher.sameRoad(active.camera.address, routeRoad) == false) return false
         var distance = oldCurrent.distanceAlongM + REROUTE_SECTION_SAMPLE_M
         var previousProgress = newCurrent.distanceAlongM
         while (distance < oldEnd.distanceAlongM) {
             val overlap = original.pointAt(distance)?.let(replacement::project) ?: return false
             if (overlap.offsetM > REROUTE_SECTION_OFFSET_M ||
                 overlap.distanceAlongM !in previousProgress..newEnd.distanceAlongM ||
-                roads.any { overlap.distanceAlongM in it.startM..it.endM &&
-                    CameraRoadMatcher.sameRoad(active.camera.address, it.name) == false }
+                CameraRoadMatcher.sameRoad(
+                    active.camera.address,
+                    CameraRoadMatcher.roadAt(roads, overlap.distanceAlongM),
+                ) == false
             ) return false
             previousProgress = overlap.distanceAlongM
             distance += REROUTE_SECTION_SAMPLE_M
@@ -299,6 +302,7 @@ class SectionSpeedTracker {
 
     companion object {
         private const val REROUTE_SECTION_OFFSET_M = 15.0
+        private const val REROUTE_SECTION_END_OFFSET_M = CameraRoadMatcher.DIRECTED_OFFSET_M
         private const val REROUTE_SECTION_SAMPLE_M = 50.0
         private const val MAX_ACCURACY_M = 50f
         private const val MIN_MOVING_KMH = 3.0

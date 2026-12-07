@@ -69,11 +69,17 @@ data class M1DiagnosticReport(
 
 data class CameraRoadInstruction(val distanceAheadM: Int, val roadName: String)
 
+/**
+ * @property pending 改道中：舊路線的測速提醒暫停
+ * @property rerouteFailed 改道失敗（例如離線）：[points] 仍為原路線，等騎回原路線後由引擎重新發布；
+ *   期間改用巡航的方向＋路名比對
+ */
 data class CameraRouteState(
     val revision: Long = 0,
     val pending: Boolean = false,
     val points: List<GeoPoint> = emptyList(),
     val steps: List<RouteStep> = emptyList(),
+    val rerouteFailed: Boolean = false,
 )
 
 interface NavigationEngine {
