@@ -1266,8 +1266,9 @@ class AppGraph(
     /**
      * 改道中：前 [REROUTE_PAUSE_TIMEOUT_MS] 先暫停提醒；改道失敗或等太久（例如導航 SDK 一直沒給新路線）
      * 就不再完全靜音，改用巡航的方向＋路名比對（路名須確定相同）。區間測速暫停。
-     * 連續 [BACK_ON_ROUTE_SAMPLES] 筆精度 ≤ 25 m、離原路線 ≤ 25 m、車速 ≥ 2 m/s 時行進方向與路線方向差 ≤ 45°、
-     * 且沿路線距離往前增加的定位，才視為回到原路線（垂直穿過路口、旁邊的平行道路都不算），回傳 null
+     * 連續 [BACK_ON_ROUTE_SAMPLES] 筆精度 ≤ 25 m、離原路線 ≤ 25 m、車速 ≥ 2 m/s 且行進方向與路線方向差 ≤ 45°、
+     * 且沿路線距離比上一筆計入的定位往前至少 [BACK_ON_ROUTE_MIN_PROGRESS_M] 的定位，才視為回到原路線
+     * （垂直穿過路口、旁邊的平行道路都不算）；停等（車速 < 2 m/s）或沒有方向的定位不計也不歸零。回傳 null
      * 讓呼叫端改用原路線比對，區間由 [updateCameraRoute] 依原路線恢復。
      */
     // Called with engineMutex held.
@@ -1284,16 +1285,37 @@ class AppGraph(
         }
         if (!pause.degraded) return ignoredEvaluation()
         val projection = pause.matcher.project(fix.point)
-        val onRoute = projection != null && fix.accuracyM <= BACK_ON_ROUTE_MAX_ACCURACY_M &&
-            projection.offsetM <= BACK_ON_ROUTE_M && headingAlongRoute(fix, projection.heading)
-        if (onRoute && projection != null) {
-            val previousAlong = pause.lastOnRouteAlongM
-            // 沿路線距離沒有往前增加：重新起算（例如在路口橫越、原地停等）
-            pause.backOnRoute = if (previousAlong != null && projection.distanceAlongM > previousAlong) pause.backOnRoute + 1 else 1
-            pause.lastOnRouteAlongM = projection.distanceAlongM
-        } else {
-            pause.backOnRoute = 0
-            pause.lastOnRouteAlongM = null
+        val speed = fix.speedMps
+        val bearing = fix.bearingDeg
+        // 停等（車速 < 2 m/s）或沒有行進方向：看不出是否沿路線前進，恢復計數與起算點都維持原值（不加也不歸零），
+        // 避免停在路口時定位飄移被當成往前
+        if (speed != null && bearing != null && speed >= BACK_ON_ROUTE_HEADING_MIN_SPEED_MPS) {
+            val onRoute = projection != null && fix.accuracyM <= BACK_ON_ROUTE_MAX_ACCURACY_M &&
+                projection.offsetM <= BACK_ON_ROUTE_M && headingAlongRoute(bearing, projection.heading)
+            if (onRoute && projection != null) {
+                val along = projection.distanceAlongM
+                val previousAlong = pause.lastOnRouteAlongM
+                when {
+                    previousAlong == null -> {
+                        pause.backOnRoute = 1
+                        pause.lastOnRouteAlongM = along
+                    }
+                    along - previousAlong >= BACK_ON_ROUTE_MIN_PROGRESS_M -> {
+                        pause.backOnRoute += 1
+                        pause.lastOnRouteAlongM = along
+                    }
+                    // 沿路線倒退：重新起算
+                    previousAlong - along >= BACK_ON_ROUTE_MIN_PROGRESS_M -> {
+                        pause.backOnRoute = 1
+                        pause.lastOnRouteAlongM = along
+                    }
+                    // 往前不到 2.5 m：先不計，起算點不變，累積到 2.5 m 再算一筆
+                    else -> Unit
+                }
+            } else {
+                pause.backOnRoute = 0
+                pause.lastOnRouteAlongM = null
+            }
         }
         if (pause.backOnRoute >= BACK_ON_ROUTE_SAMPLES) {
             pause.backOnRoute = 0
@@ -1319,13 +1341,9 @@ class AppGraph(
         return result.copy(events = events)
     }
 
-    /** 車速 ≥ [BACK_ON_ROUTE_HEADING_MIN_SPEED_MPS] 時行進方向須與路線方向差 ≤ 45°；低速或沒有方向時不判斷方向。 */
-    private fun headingAlongRoute(fix: GeoFix, routeHeading: Double): Boolean {
-        val speed = fix.speedMps ?: return true
-        val bearing = fix.bearingDeg ?: return true
-        if (speed < BACK_ON_ROUTE_HEADING_MIN_SPEED_MPS) return true
-        return GeoMath.angleDifferenceDegrees(bearing.toDouble(), routeHeading) <= BACK_ON_ROUTE_MAX_HEADING_DIFF_DEG
-    }
+    /** 行進方向須與路線方向差 ≤ [BACK_ON_ROUTE_MAX_HEADING_DIFF_DEG]（只在車速 ≥ 2 m/s 且有方向時呼叫）。 */
+    private fun headingAlongRoute(bearing: Float, routeHeading: Double): Boolean =
+        GeoMath.angleDifferenceDegrees(bearing.toDouble(), routeHeading) <= BACK_ON_ROUTE_MAX_HEADING_DIFF_DEG
 
     /**
      * M1：本機已判定騎回原路線、但引擎仍在改道時持續檢查；連續 [LEFT_RESTORED_SAMPLES] 筆離原路線
@@ -1374,6 +1392,8 @@ class AppGraph(
         const val BACK_ON_ROUTE_MAX_ACCURACY_M = 25f
         const val BACK_ON_ROUTE_HEADING_MIN_SPEED_MPS = 2f
         const val BACK_ON_ROUTE_MAX_HEADING_DIFF_DEG = 45.0
+        /** 騎回原路線：沿路線距離至少往前這麼多才算一筆往前的定位（停在路口的定位飄移不算）。 */
+        const val BACK_ON_ROUTE_MIN_PROGRESS_M = 2.5
         const val LEFT_RESTORED_SAMPLES = 3
         const val LEFT_RESTORED_M = 40.0
         const val SIMULATION_STEP_MS: Long = 500L
