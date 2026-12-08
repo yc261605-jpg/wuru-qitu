@@ -94,6 +94,29 @@ class V193QaStationaryRestoreTest {
         )
     }
 
+    @Test
+    fun accurateOffRouteFixWithoutBearingRequiresThreeFreshOnRouteFixes() = scenario { ride ->
+        ride.approachCrossing()
+        ride.fix(onRoute(crossingMeters), bearing = 0f, speed = 3f)
+        ride.fix(onRoute(crossingMeters + 3.0), bearing = 0f, speed = 3f)
+        assertEquals("The first two qualifying fixes leave recovery pending", false, ride.isRestored())
+
+        // Accuracy is 5 m, lateral offset is 30 m, and the rider still reports a speed of 3 m/s.
+        ride.fix(offsetFromRoute(crossingMeters + 12.0, 30.0), bearing = null, speed = 3f)
+        assertEquals("The fix without a bearing was off-route", false, ride.isRestored())
+
+        // Count the re-entry fix as the first of three fresh, northbound fixes.
+        val restoredByFix = listOf(20.0, 23.0, 26.0).map { offset ->
+            ride.fix(onRoute(crossingMeters + offset), bearing = 0f, speed = 3f)
+            ride.isRestored()
+        }
+        assertEquals(
+            "The old two-fix count must be discarded before rejoining farther ahead",
+            listOf(false, false, true),
+            restoredByFix,
+        )
+    }
+
     private fun onRoute(meters: Double) = GeoMath.destinationPoint(origin, 0.0, meters)
 
     private fun offsetFromRoute(meters: Double, eastMeters: Double): GeoPoint =
@@ -146,7 +169,7 @@ class V193QaStationaryRestoreTest {
 
         fun isRestored() = restoredRoute.get(graph) != null
 
-        suspend fun fix(point: GeoPoint, bearing: Float, speed: Float = 12f) =
+        suspend fun fix(point: GeoPoint, bearing: Float?, speed: Float = 12f) =
             graph.processLocationFix(GeoFix(point, bearing, speed, 5f, ++elapsedSeconds * 1000), simulated = false)
                 .also { delay(20) }
     }
