@@ -1268,7 +1268,8 @@ class AppGraph(
      * 就不再完全靜音，改用巡航的方向＋路名比對（路名須確定相同）。區間測速暫停。
      * 連續 [BACK_ON_ROUTE_SAMPLES] 筆精度 ≤ 25 m、離原路線 ≤ 25 m、車速 ≥ 2 m/s 且行進方向與路線方向差 ≤ 45°、
      * 且沿路線距離比上一筆計入的定位往前至少 [BACK_ON_ROUTE_MIN_PROGRESS_M] 的定位，才視為回到原路線
-     * （垂直穿過路口、旁邊的平行道路都不算）；停等（車速 < 2 m/s）或沒有方向的定位不計也不歸零。回傳 null
+     * （垂直穿過路口、旁邊的平行道路都不算）；沿路線倒退 ≥ [BACK_ON_ROUTE_MIN_PROGRESS_M] 時計數歸零並從倒退點重新起算。
+     * 停等（車速 < 2 m/s）或沒有方向的定位不計也不歸零，但精度 ≤ 25 m 且離原路線超過 [BACK_ON_ROUTE_M] 時歸零。回傳 null
      * 讓呼叫端改用原路線比對，區間由 [updateCameraRoute] 依原路線恢復。
      */
     // Called with engineMutex held.
@@ -1304,9 +1305,9 @@ class AppGraph(
                         pause.backOnRoute += 1
                         pause.lastOnRouteAlongM = along
                     }
-                    // 沿路線倒退：重新起算
+                    // 沿路線倒退：計數歸零、起算點改為倒退後這一筆（這筆本身不算往前），之後須再連續往前 3 筆
                     previousAlong - along >= BACK_ON_ROUTE_MIN_PROGRESS_M -> {
-                        pause.backOnRoute = 1
+                        pause.backOnRoute = 0
                         pause.lastOnRouteAlongM = along
                     }
                     // 往前不到 2.5 m：先不計，起算點不變，累積到 2.5 m 再算一筆
@@ -1316,6 +1317,12 @@ class AppGraph(
                 pause.backOnRoute = 0
                 pause.lastOnRouteAlongM = null
             }
+        } else if (projection != null && fix.accuracyM <= BACK_ON_ROUTE_MAX_ACCURACY_M &&
+            projection.offsetM > BACK_ON_ROUTE_M
+        ) {
+            // 停等中但定位可信且已明顯離開原路線：計數歸零
+            pause.backOnRoute = 0
+            pause.lastOnRouteAlongM = null
         }
         if (pause.backOnRoute >= BACK_ON_ROUTE_SAMPLES) {
             pause.backOnRoute = 0
