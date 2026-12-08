@@ -5,7 +5,7 @@ import com.motonav.app.feature.speedcam.CameraRoadMatcher.RoadMatch
 import org.junit.Assert.assertEquals
 import org.junit.Test
 
-/** v1.9.2 第四輪：編號道路 vs 街名的 15 m 橫距（N2）、同段地址的編號道路算同一條路（Minor）。 */
+/** v1.9.2 第四輪：編號道路 vs 街名的橫距（N2；第五輪 m2 由 15 m 放寬為 18 m）、同段地址的編號道路算同一條路（Minor）。 */
 class V192Round4RoadMatchTest {
     private val origin = GeoPoint(24.63, 120.86)
     private fun north(m: Double) = GeoMath.destinationPoint(origin, 0.0, m)
@@ -54,13 +54,17 @@ class V192Round4RoadMatchTest {
     }
 
     @Test
-    fun directedRouteVsStreetCameraNeedsFifteenMetres() {
+    fun directedRouteVsStreetCameraNeedsEighteenMetres() {
         assertEquals("20 m", 0, count("中山路", "台1線", 20.0))
         assertEquals("25 m", 0, count("中山路", "台1線", 25.0))
         assertEquals("15 m", 1, count("中山路", "台1線", 14.5))
         assertEquals("8 m", 1, count("中山路", "台1線", 8.0))
         // B3：中清路 vs 台10線，測速點在路中央仍要提醒
         assertEquals("B3 0 m", 1, count("台10線", "中清路", 0.0))
+        // 第五輪 m2：B3 中清路 vs 台10線，測速點離路線 12 m、18 m 都要提醒
+        assertEquals("B3 12 m", 1, count("台10線", "中清路", 12.0))
+        assertEquals("B3 18 m", 1, count("台10線", "中清路", 18.0))
+        assertEquals("18 m", 1, count("中山路", "台1線", 18.0))
         // 同路名不同段（一般不確定）維持 30 m
         assertEquals("section uncertain 25 m", 1, count("中山路二段", "中山路一段100號", 25.0))
         // 反方向仍不提醒

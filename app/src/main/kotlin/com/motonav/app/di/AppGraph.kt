@@ -272,6 +272,10 @@ class AppGraph(
         var startedAtFixMs: Long? = null
         var degraded = false
         var backOnRoute = 0
+        /** 判定騎回原路線時，上一筆符合條件定位的沿路線距離（須往前增加）。 */
+        var lastOnRouteAlongM: Double? = null
+        /** 本機已恢復原路線、引擎仍在改道時，連續離開原路線的筆數。 */
+        var offRestored = 0
         val announcedIds = mutableSetOf<Long>()
         val matcher by lazy { CameraRoadMatcher(points) }
     }
@@ -291,8 +295,8 @@ class AppGraph(
     private fun cameraAudioRouteGuard(): () -> Boolean {
         val pause = routePause
         if (pause != null && pause.degraded && cameraRouteNow()?.pending == true) {
-            // 偏航期間的巡航提醒：同一段偏航內改道重試不作廢
-            return { routePause === pause && cameraRouteNow()?.pending == true }
+            // 偏航期間的巡航提醒：同一段偏航內改道重試、本機判定騎回原路線都不作廢（m1）
+            return { routePause === pause && cameraRouteNow() != null }
         }
         val route = cameraRouteNow()
         // 改道進行中（尚未改用巡航比對）的提醒全部作廢
@@ -310,6 +314,11 @@ class AppGraph(
     private suspend fun enterFailedReroutePause(pause: RoutePause) {
         if (pause.degraded) return
         pause.degraded = true
+        clearRouteCameraTracking(pause)
+    }
+
+    // Called with engineMutex held.
+    private suspend fun clearRouteCameraTracking(pause: RoutePause) {
         for (event in cameraMatchEngine.retainOnly(emptySet())) {
             if (event is AlertEvent.Cleared) {
                 pause.announcedIds += event.cameraId
@@ -1217,6 +1226,7 @@ class AppGraph(
             )
             if (simulated && _isTripActive.value) return ignoredEvaluation()
             var routeState = cameraRouteNow()
+            if (leftRestoredRoute(fix)) routeState = cameraRouteNow()
             if (routeState != null && routeState.pending && routeState.points.size >= 2) {
                 evaluateDuringReroute(routeState, fix, nearby, simulated)?.let { return it }
                 // 已連續回到原路線：改用原路線照常比對
@@ -1256,7 +1266,8 @@ class AppGraph(
     /**
      * 改道中：前 [REROUTE_PAUSE_TIMEOUT_MS] 先暫停提醒；改道失敗或等太久（例如導航 SDK 一直沒給新路線）
      * 就不再完全靜音，改用巡航的方向＋路名比對（路名須確定相同）。區間測速暫停。
-     * 連續 [BACK_ON_ROUTE_SAMPLES] 筆精度 ≤ 25 m、離原路線 ≤ 25 m 的定位即視為回到原路線，回傳 null
+     * 連續 [BACK_ON_ROUTE_SAMPLES] 筆精度 ≤ 25 m、離原路線 ≤ 25 m、車速 ≥ 2 m/s 時行進方向與路線方向差 ≤ 45°、
+     * 且沿路線距離往前增加的定位，才視為回到原路線（垂直穿過路口、旁邊的平行道路都不算），回傳 null
      * 讓呼叫端改用原路線比對，區間由 [updateCameraRoute] 依原路線恢復。
      */
     // Called with engineMutex held.
@@ -1272,11 +1283,22 @@ class AppGraph(
             enterFailedReroutePause(pause)
         }
         if (!pause.degraded) return ignoredEvaluation()
-        val offset = pause.matcher.project(fix.point)?.offsetM
-        val onRoute = fix.accuracyM <= BACK_ON_ROUTE_MAX_ACCURACY_M && offset != null && offset <= BACK_ON_ROUTE_M
-        pause.backOnRoute = if (onRoute) pause.backOnRoute + 1 else 0
+        val projection = pause.matcher.project(fix.point)
+        val onRoute = projection != null && fix.accuracyM <= BACK_ON_ROUTE_MAX_ACCURACY_M &&
+            projection.offsetM <= BACK_ON_ROUTE_M && headingAlongRoute(fix, projection.heading)
+        if (onRoute && projection != null) {
+            val previousAlong = pause.lastOnRouteAlongM
+            // 沿路線距離沒有往前增加：重新起算（例如在路口橫越、原地停等）
+            pause.backOnRoute = if (previousAlong != null && projection.distanceAlongM > previousAlong) pause.backOnRoute + 1 else 1
+            pause.lastOnRouteAlongM = projection.distanceAlongM
+        } else {
+            pause.backOnRoute = 0
+            pause.lastOnRouteAlongM = null
+        }
         if (pause.backOnRoute >= BACK_ON_ROUTE_SAMPLES) {
             pause.backOnRoute = 0
+            pause.lastOnRouteAlongM = null
+            pause.offRestored = 0
             restoredRoute = routeState to routeState.copy(pending = false, rerouteFailed = false)
             return null
         }
@@ -1297,6 +1319,41 @@ class AppGraph(
         return result.copy(events = events)
     }
 
+    /** 車速 ≥ [BACK_ON_ROUTE_HEADING_MIN_SPEED_MPS] 時行進方向須與路線方向差 ≤ 45°；低速或沒有方向時不判斷方向。 */
+    private fun headingAlongRoute(fix: GeoFix, routeHeading: Double): Boolean {
+        val speed = fix.speedMps ?: return true
+        val bearing = fix.bearingDeg ?: return true
+        if (speed < BACK_ON_ROUTE_HEADING_MIN_SPEED_MPS) return true
+        return GeoMath.angleDifferenceDegrees(bearing.toDouble(), routeHeading) <= BACK_ON_ROUTE_MAX_HEADING_DIFF_DEG
+    }
+
+    /**
+     * M1：本機已判定騎回原路線、但引擎仍在改道時持續檢查；連續 [LEFT_RESTORED_SAMPLES] 筆離原路線
+     * 超過 [LEFT_RESTORED_M]，就丟掉恢復的原路線，直接回巡航比對（這段偏航已降級過，不再等 15 秒）。
+     * @return true 表示已丟掉恢復的原路線
+     */
+    // Called with engineMutex held.
+    private suspend fun leftRestoredRoute(fix: GeoFix): Boolean {
+        val restored = restoredRoute ?: return false
+        val engine = navigationEngine.cameraRouteState.value
+        val pause = routePause
+        if (restored.first !== engine || pause == null || pause.points !== engine.points) return false
+        val offset = pause.matcher.project(fix.point)?.offsetM
+        pause.offRestored = if (offset == null || offset > LEFT_RESTORED_M) pause.offRestored + 1 else 0
+        if (pause.offRestored < LEFT_RESTORED_SAMPLES) return false
+        pause.offRestored = 0
+        pause.backOnRoute = 0
+        pause.lastOnRouteAlongM = null
+        restoredRoute = null
+        // 取消原路線上的測速追蹤與區間（同改道開始時的處理）
+        clearRouteCameraTracking(pause)
+        _activeSectionSpeed.value?.let {
+            _sectionSpeedEvents.tryEmit(SectionSpeedEvent.Cancelled(it.camera.id, SectionSpeedEvent.CancelReason.OFF_CORRIDOR))
+        }
+        _activeSectionSpeed.value = null
+        return true
+    }
+
     private fun ignoredEvaluation() = CameraMatchEngine.EvaluationResult(
         events = emptyList(),
         activeAlert = null,
@@ -1315,6 +1372,10 @@ class AppGraph(
         const val BACK_ON_ROUTE_SAMPLES = 3
         const val BACK_ON_ROUTE_M = 25.0
         const val BACK_ON_ROUTE_MAX_ACCURACY_M = 25f
+        const val BACK_ON_ROUTE_HEADING_MIN_SPEED_MPS = 2f
+        const val BACK_ON_ROUTE_MAX_HEADING_DIFF_DEG = 45.0
+        const val LEFT_RESTORED_SAMPLES = 3
+        const val LEFT_RESTORED_M = 40.0
         const val SIMULATION_STEP_MS: Long = 500L
         const val SECTION_CLOCK_MS: Long = 1_000L
     }

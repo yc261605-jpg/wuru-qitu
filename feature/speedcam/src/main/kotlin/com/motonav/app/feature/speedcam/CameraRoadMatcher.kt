@@ -66,8 +66,11 @@ class CameraRoadMatcher(points: List<GeoPoint>) {
         const val ROAD_OFFSET_M = 12.0
         const val DIRECTED_OFFSET_M = 30.0
 
-        /** 編號道路對一般路名無法判斷時，有方向的測速點只接受離路線 15 m 內（排除旁邊的平行道路）。 */
-        const val ROUTE_VS_STREET_OFFSET_M = 15.0
+        /** 編號道路對一般路名無法判斷時，有方向的測速點只接受離路線 18 m 內（寧可多提醒；20 m 外的平行道路仍排除）。 */
+        const val ROUTE_VS_STREET_OFFSET_M = 18.0
+
+        /** 18 m 含邊界：App 內球面與平面距離算法約差 0.1%（18 m 量成約 18.02 m），邊界多留 5 cm。 */
+        const val ROUTE_VS_STREET_LIMIT_M = ROUTE_VS_STREET_OFFSET_M + 0.05
         const val PASS_ALLOWANCE_M = 60.0
         const val PASSED_PROGRESS_M = 15.0
         const val PASSED_AT_ROUTE_END_M = 3.0

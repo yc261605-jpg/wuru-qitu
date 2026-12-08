@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<lint>
+    <!--
+      InvalidFragmentVersionForActivityResult：審查判定為誤報，只對 MainActivity 停用。
+      - MainActivity 繼承 ComponentActivity，App 內沒有任何 FragmentActivity 或 Fragment；
+        registerForActivityResult 由 androidx.activity 1.13.0 提供。
+      - 這條規則針對的是 fragment 1.3.0 以前的 FragmentActivity 沒呼叫 super.onRequestPermissionsResult()，
+        與本 App 無關。
+      - navsdk 變體實際的 fragment 為 1.5.4；fallback 變體因 play-services-base 18.9.0 只帶入 fragment 1.1.0
+        才觸發此規則，但同樣沒有使用 FragmentActivity。不為此新增依賴。
+    -->
+    <issue id="InvalidFragmentVersionForActivityResult">
+        <ignore path="src/main/kotlin/com/motonav/app/MainActivity.kt" />
+    </issue>
+</lint>
