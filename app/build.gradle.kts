@@ -54,8 +54,8 @@ android {
         applicationId = "com.motonav.app"
         minSdk = libs.versions.minSdk.get().toInt()
         targetSdk = libs.versions.targetSdk.get().toInt()
-        versionCode = versionCodeOverride ?: 19
-        versionName = versionNameOverride ?: "1.9.2"
+        versionCode = versionCodeOverride ?: 20
+        versionName = versionNameOverride ?: "1.9.3"
 
         buildConfigField("boolean", "IS_PUBLIC_EDITION", publicEdition.toString())
         buildConfigField("boolean", "IS_FEEDBACK_ENABLED", publicEdition.toString())
