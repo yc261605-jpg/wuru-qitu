@@ -264,24 +264,57 @@ class AppGraph(
     private var roadLookupJob: Job? = null
     private var roadLookupVersion = 0L
 
-    private fun cameraRouteNow(): CameraRouteState? =
-        if (_activeDestination.value == null) null else navigationEngine.cameraRouteState.value
+    /**
+     * 一段偏航：同一條原路線（[points] 為同一個物件）上的改道等待期間，不論改道重試幾次都算同一段。
+     * 同一段只清一次測速追蹤，提醒過的測速點不重播。
+     */
+    private class RoutePause(val points: List<GeoPoint>) {
+        var startedAtFixMs: Long? = null
+        var degraded = false
+        var backOnRoute = 0
+        val announcedIds = mutableSetOf<Long>()
+        val matcher by lazy { CameraRoadMatcher(points) }
+    }
+
+    @Volatile private var routePause: RoutePause? = null
+
+    /** 本機判定已騎回原路線：引擎仍停在 first（改道中）時，以 second（原路線）當作目前路線。 */
+    @Volatile private var restoredRoute: Pair<CameraRouteState, CameraRouteState>? = null
+
+    private fun cameraRouteNow(): CameraRouteState? {
+        if (_activeDestination.value == null) return null
+        val engine = navigationEngine.cameraRouteState.value
+        val restored = restoredRoute
+        return if (restored != null && restored.first === engine) restored.second else engine
+    }
 
     private fun cameraAudioRouteGuard(): () -> Boolean {
+        val pause = routePause
+        if (pause != null && pause.degraded && cameraRouteNow()?.pending == true) {
+            // 偏航期間的巡航提醒：同一段偏航內改道重試不作廢
+            return { routePause === pause && cameraRouteNow()?.pending == true }
+        }
         val route = cameraRouteNow()
-        // 改道失敗等待回原路線期間，巡航比對出的提醒照常播放；改道進行中則全部作廢
+        // 改道進行中（尚未改用巡航比對）的提醒全部作廢
         return { (route?.pending != true || route.rerouteFailed) && route === cameraRouteNow() }
     }
 
-    private var pausedFailedRoute: CameraRouteState? = null
+    private fun routePauseFor(route: CameraRouteState): RoutePause =
+        routePause?.takeIf { it.points === route.points } ?: RoutePause(route.points).also { routePause = it }
 
-    /** 改道失敗：取消舊路線的測速追蹤與提醒（只做一次），之後改用巡航比對直到原路線恢復。 */
+    /**
+     * 改道失敗或改道等待超過 [REROUTE_PAUSE_TIMEOUT_MS]：取消舊路線的測速追蹤與提醒（同一段偏航只做一次），
+     * 之後改用巡航比對直到原路線恢復。
+     */
     // Called with engineMutex held.
-    private suspend fun enterFailedReroutePause(route: CameraRouteState) {
-        if (pausedFailedRoute === route) return
-        pausedFailedRoute = route
+    private suspend fun enterFailedReroutePause(pause: RoutePause) {
+        if (pause.degraded) return
+        pause.degraded = true
         for (event in cameraMatchEngine.retainOnly(emptySet())) {
-            if (event is AlertEvent.Cleared) speechArbiter.cancelCameraAudio(event.cameraId)
+            if (event is AlertEvent.Cleared) {
+                pause.announcedIds += event.cameraId
+                speechArbiter.cancelCameraAudio(event.cameraId)
+            }
             _alertEvents.tryEmit(event)
         }
         _activeCameraAlert.value = null
@@ -577,17 +610,22 @@ class AppGraph(
                     speechArbiter.cancelStaleRouteCameraAudio()
                     if (route !== cameraRouteNow()) return@withLock
                     if (route.pending) {
-                        if (route.rerouteFailed) enterFailedReroutePause(route)
-                        _activeCameraAlert.value?.let {
+                        val pause = if (route.points.size >= 2) routePauseFor(route) else null
+                        if (pause != null && route.rerouteFailed) enterFailedReroutePause(pause)
+                        // 同一段偏航已改用巡航比對：改道重試不清除巡航提醒
+                        if (pause?.degraded != true) _activeCameraAlert.value?.let {
                             _alertEvents.tryEmit(AlertEvent.Cleared(it.camera.id, AlertEvent.ClearReason.STOPPED))
                         }
-                        _activeCameraAlert.value = null
+                        if (pause?.degraded != true) _activeCameraAlert.value = null
                         _activeSectionSpeed.value?.let {
                             _sectionSpeedEvents.tryEmit(SectionSpeedEvent.Cancelled(it.camera.id, SectionSpeedEvent.CancelReason.OFF_CORRIDOR))
                         }
                         _activeSectionSpeed.value = null
                         updateTripNotification(null, speedKmh = null)
                     } else if (route.points.size >= 2) {
+                        // 引擎已發布路線（新路線或原路線恢復）：這段偏航結束
+                        routePause = null
+                        restoredRoute = null
                         _activeRoutePoints.value = route.points
                         updateCameraRoute(route, realLatestFix.value)
                         if (route === cameraRouteNow()) _activeSectionSpeed.value = sectionSpeedTracker.state
@@ -1178,9 +1216,11 @@ class AppGraph(
                 excludeHighway = _excludeHighway.value,
             )
             if (simulated && _isTripActive.value) return ignoredEvaluation()
-            val routeState = cameraRouteNow()
-            if (routeState?.pending == true && routeState.rerouteFailed) {
-                return evaluateDuringFailedReroute(routeState, fix, nearby, simulated)
+            var routeState = cameraRouteNow()
+            if (routeState != null && routeState.pending && routeState.points.size >= 2) {
+                evaluateDuringReroute(routeState, fix, nearby, simulated)?.let { return it }
+                // 已連續回到原路線：改用原路線照常比對
+                routeState = cameraRouteNow()
             }
             if (routeState != null && (routeState.pending || routeState.points.size < 2)) return ignoredEvaluation()
             updateCameraRoute(routeState, fix)
@@ -1214,28 +1254,47 @@ class AppGraph(
     }
 
     /**
-     * 改道失敗、尚未回到原路線：不完全靜音，改用巡航的方向＋路名比對（路名須確定相同）。
-     * 區間測速暫停，回到原路線後由 [updateCameraRoute] 依原路線恢復。
+     * 改道中：前 [REROUTE_PAUSE_TIMEOUT_MS] 先暫停提醒；改道失敗或等太久（例如導航 SDK 一直沒給新路線）
+     * 就不再完全靜音，改用巡航的方向＋路名比對（路名須確定相同）。區間測速暫停。
+     * 連續 [BACK_ON_ROUTE_SAMPLES] 筆精度 ≤ 25 m、離原路線 ≤ 25 m 的定位即視為回到原路線，回傳 null
+     * 讓呼叫端改用原路線比對，區間由 [updateCameraRoute] 依原路線恢復。
      */
     // Called with engineMutex held.
-    private suspend fun evaluateDuringFailedReroute(
+    private suspend fun evaluateDuringReroute(
         routeState: CameraRouteState,
         fix: GeoFix,
         nearby: List<SpeedCamera>,
         simulated: Boolean,
-    ): CameraMatchEngine.EvaluationResult {
-        enterFailedReroutePause(routeState)
+    ): CameraMatchEngine.EvaluationResult? {
+        val pause = routePauseFor(routeState)
+        val startedAt = pause.startedAtFixMs ?: fix.timeMs.also { pause.startedAtFixMs = it }
+        if (routeState.rerouteFailed || fix.timeMs - startedAt >= REROUTE_PAUSE_TIMEOUT_MS) {
+            enterFailedReroutePause(pause)
+        }
+        if (!pause.degraded) return ignoredEvaluation()
+        val offset = pause.matcher.project(fix.point)?.offsetM
+        val onRoute = fix.accuracyM <= BACK_ON_ROUTE_MAX_ACCURACY_M && offset != null && offset <= BACK_ON_ROUTE_M
+        pause.backOnRoute = if (onRoute) pause.backOnRoute + 1 else 0
+        if (pause.backOnRoute >= BACK_ON_ROUTE_SAMPLES) {
+            pause.backOnRoute = 0
+            restoredRoute = routeState to routeState.copy(pending = false, rerouteFailed = false)
+            return null
+        }
         val road = if (simulated) null else currentRoad(fix)
         val result = cameraMatchEngine.evaluate(
             fix, nearby, route = null, matchCruiseRoad = true, currentRoadName = road, requireRoadName = true,
         )
         if (routeState !== cameraRouteNow()) return ignoredEvaluation()
+        // 同一段偏航內已提醒過（含偏航前在原路線上提醒過）的測速點不重播第一次提醒
+        val events = result.events.filterNot {
+            it is AlertEvent.Approach && it.isInitialApproach && !pause.announcedIds.add(it.camera.id)
+        }
         _activeCameraAlert.value = result.activeAlert
-        for (event in result.events) {
+        for (event in events) {
             _alertEvents.tryEmit(event)
             speechArbiter.enqueueAlertEvent(event)
         }
-        return result
+        return result.copy(events = events)
     }
 
     private fun ignoredEvaluation() = CameraMatchEngine.EvaluationResult(
@@ -1252,6 +1311,10 @@ class AppGraph(
         const val ROAD_LOOKUP_TTL_MS = 30_000L
         const val ROAD_LOOKUP_DISTANCE_M = 150.0
         const val ROAD_LOOKUP_OFFLINE_FAILURES = 3
+        const val REROUTE_PAUSE_TIMEOUT_MS = 15_000L
+        const val BACK_ON_ROUTE_SAMPLES = 3
+        const val BACK_ON_ROUTE_M = 25.0
+        const val BACK_ON_ROUTE_MAX_ACCURACY_M = 25f
         const val SIMULATION_STEP_MS: Long = 500L
         const val SECTION_CLOCK_MS: Long = 1_000L
     }

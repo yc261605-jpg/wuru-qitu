@@ -97,6 +97,7 @@ class NavsdkNavigationEngine(
     private var lastStepNumber: Int? = null
     private var lastStepChangedAtMs: Long = 0L
     private val downgradeNotice = RouteDowngradeNotice()
+    private val rerouteResume = RerouteResumeTracker()
     /** m-2：遞增行程代號，避免停止或切換行程後，非同步 updateWaypoints / 續行回呼讓舊導航復活 */
     private val tripGeneration = AtomicLong(0L)
 
@@ -136,6 +137,10 @@ class NavsdkNavigationEngine(
 
     private val navInfoListener: (NavInfo) -> Unit = { navInfo ->
         if (_state.value is EngineState.Guiding) {
+            // 改道後沒有新路線、但已回到正常行進：重新發布目前路線，解除改道暫停
+            if (rerouteResume.onNavState(navInfo.navState, cameraRouteState.value.pending)) {
+                mainHandler.post { navigator?.let(::updateActiveRoute) }
+            }
             val currentStep = navInfo.currentStep
             val distanceToStep = navInfo.distanceToCurrentStepMeters
             if (!cameraRouteState.value.pending && currentStep != null && distanceToStep != null) {
@@ -207,6 +212,7 @@ class NavsdkNavigationEngine(
     }
 
     private val reroutingListener = Navigator.ReroutingListener {
+        rerouteResume.onRerouteStarted()
         _cameraRoadInstructions.value = emptyList()
         val previous = _cameraRouteState.value
         _cameraRouteState.value = previous.copy(revision = previous.revision + 1, pending = true)

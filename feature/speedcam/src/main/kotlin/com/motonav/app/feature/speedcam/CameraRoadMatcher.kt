@@ -25,8 +25,11 @@ class CameraRoadMatcher(points: List<GeoPoint>) {
 
     data class RoadSpan(val startM: Double, val endM: Double, val name: String)
 
-    /** 測速點地址與道路名稱的比對結果；[JUNCTION] 表示只靠路口地址裡的其他路名比對到。 */
-    enum class RoadMatch { SAME, JUNCTION, UNCERTAIN, DIFFERENT }
+    /**
+     * 測速點地址與道路名稱的比對結果；[JUNCTION] 表示只靠路口地址裡（「與」「口」等分隔）的其他路名比對到。
+     * [ROUTE_VS_STREET] 表示只剩編號道路對一般路名（台1線 vs 中山路）無法判斷，同一條路或平行道路都有可能。
+     */
+    enum class RoadMatch { SAME, JUNCTION, ROUTE_VS_STREET, UNCERTAIN, DIFFERENT }
 
     private val segments = buildList {
         var distanceAlongM = 0.0
@@ -62,6 +65,9 @@ class CameraRoadMatcher(points: List<GeoPoint>) {
     companion object {
         const val ROAD_OFFSET_M = 12.0
         const val DIRECTED_OFFSET_M = 30.0
+
+        /** 編號道路對一般路名無法判斷時，有方向的測速點只接受離路線 15 m 內（排除旁邊的平行道路）。 */
+        const val ROUTE_VS_STREET_OFFSET_M = 15.0
         const val PASS_ALLOWANCE_M = 60.0
         const val PASSED_PROGRESS_M = 15.0
         const val PASSED_AT_ROUTE_END_M = 3.0
@@ -78,6 +84,7 @@ class CameraRoadMatcher(points: List<GeoPoint>) {
         private val junction = Regex("""(?:與|及|交會|交叉|近|往|/|、|[()])""")
         private val notStreets = setOf("道路", "公路", "省道", "國道", "縣道", "市道", "快速道")
         private val localRouteKinds = setOf("縣道", "市道")
+        private val junctionMouths = setOf("口", "路口")
         private val digits = "零一二三四五六七八九"
 
         private data class Name(
@@ -87,6 +94,8 @@ class CameraRoadMatcher(points: List<GeoPoint>) {
             val qualifier: String? = null,
             val alley: String? = null,
             val lane: String? = null,
+            /** 地址主體（第一個「與／口」之前）裡的路名；路口另一條路不算。 */
+            val primary: Boolean = false,
         ) {
             val numbered: Boolean get() = base.startsWith("route:")
 
@@ -108,7 +117,7 @@ class CameraRoadMatcher(points: List<GeoPoint>) {
 
         fun sameRoad(first: String?, second: String?): Boolean? = when (roadMatch(first, second)) {
             RoadMatch.SAME, RoadMatch.JUNCTION -> true
-            RoadMatch.UNCERTAIN -> null
+            RoadMatch.ROUTE_VS_STREET, RoadMatch.UNCERTAIN -> null
             RoadMatch.DIFFERENT -> false
         }
 
@@ -116,12 +125,14 @@ class CameraRoadMatcher(points: List<GeoPoint>) {
             val a = names(address)
             val b = names(road)
             if (a.isEmpty() || b.isEmpty()) return RoadMatch.UNCERTAIN
-            val relations = a.map { left -> b.map(left::relation) }
+            val pairs = a.flatMap { left -> b.map { right -> Triple(left, right, left.relation(right)) } }
+            val unknown = pairs.filter { it.third == null }
             return when {
-                relations.first().any { it == true } -> RoadMatch.SAME
-                relations.any { row -> row.any { it == true } } -> RoadMatch.JUNCTION
-                relations.any { row -> row.any { it == null } } -> RoadMatch.UNCERTAIN
-                else -> RoadMatch.DIFFERENT
+                pairs.any { it.third == true && it.first.primary } -> RoadMatch.SAME
+                pairs.any { it.third == true } -> RoadMatch.JUNCTION
+                unknown.isEmpty() -> RoadMatch.DIFFERENT
+                unknown.all { it.first.numbered != it.second.numbered } -> RoadMatch.ROUTE_VS_STREET
+                else -> RoadMatch.UNCERTAIN
             }
         }
 
@@ -140,21 +151,26 @@ class CameraRoadMatcher(points: List<GeoPoint>) {
             if (text.isNullOrBlank()) return emptyList()
             val compact = Normalizer.normalize(text, Normalizer.Form.NFKC).replace('臺', '台')
                 .filterNot(Char::isWhitespace)
-            return compact.split(junction).flatMap { part ->
+            return compact.split(junction).flatMapIndexed { index, part ->
+                val main = index == 0
                 val clean = part.replaceFirst(districtPrefix, "").replaceFirst(routePrefix, "")
                 buildList {
                     val startsWithRoute = routeNumber.find(clean)?.range?.first == 0
                     val first = if (startsWithRoute) null else parseStreet(clean)
-                    first?.let { add(it.first) }
+                    first?.let { add(it.first.copy(primary = main)) }
                     val remainder = first?.let { clean.substring(it.second) }.orEmpty()
                     if (remainder.endsWith("口") && remainder.firstOrNull()?.isDigit() != true) {
-                        parseStreet(remainder)?.takeIf { remainder.substring(it.second) in setOf("口", "路口") }
+                        parseStreet(remainder)?.takeIf { remainder.substring(it.second) in junctionMouths }
                             ?.let { add(it.first) }
                     }
-                    // 編號道路可能寫在開頭，也可能夾在地址中（大坑路台29線…、中環路2段台65線…）
-                    routeNumber.findAll(clean).forEach { add(routeName(it)) }
+                    // 編號道路可能寫在開頭，也可能夾在地址中（大坑路台29線…、中環路2段台65線…）；
+                    // 同一段地址裡的編號道路就是測速點所在道路，只有「…台1線口」這種路口寫法才算另一條路
+                    routeNumber.findAll(clean).forEach {
+                        val atMouth = clean.substring(it.range.last + 1) in junctionMouths
+                        add(routeName(it).copy(primary = main && !atMouth))
+                    }
                 }
-            }.distinct()
+            }.distinctBy { it.copy(primary = false) }
         }
 
         private fun routeName(match: MatchResult): Name {

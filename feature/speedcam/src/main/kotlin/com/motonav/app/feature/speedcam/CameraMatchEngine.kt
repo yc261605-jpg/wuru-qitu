@@ -548,14 +548,19 @@ class CameraMatchEngine(
     ): Boolean {
         val match = CameraRoadMatcher.roadMatch(camera.address, CameraRoadMatcher.roadAt(roads, projection.distanceAlongM))
         if (hasBearing(camera)) {
-            return match != CameraRoadMatcher.RoadMatch.DIFFERENT &&
-                projection.offsetM <= CameraRoadMatcher.DIRECTED_OFFSET_M &&
-                matchesCameraDirection(camera, projection.heading)
+            // 編號道路對一般路名（台1線 vs 中山路）無法判斷時，旁邊同向的平行道路也會符合，只接受 15 m 內
+            val maxOffset = when (match) {
+                CameraRoadMatcher.RoadMatch.DIFFERENT -> return false
+                CameraRoadMatcher.RoadMatch.ROUTE_VS_STREET -> CameraRoadMatcher.ROUTE_VS_STREET_OFFSET_M
+                else -> CameraRoadMatcher.DIRECTED_OFFSET_M
+            }
+            return projection.offsetM <= maxOffset && matchesCameraDirection(camera, projection.heading)
         }
         // 無方向的測速點：只有地址主路名確定相同才放寬到 30 m；只靠路口地址的其他路名比對到時維持 12 m
         return when (match) {
             CameraRoadMatcher.RoadMatch.SAME -> projection.offsetM <= CameraRoadMatcher.DIRECTED_OFFSET_M
             CameraRoadMatcher.RoadMatch.JUNCTION,
+            CameraRoadMatcher.RoadMatch.ROUTE_VS_STREET,
             CameraRoadMatcher.RoadMatch.UNCERTAIN -> projection.offsetM <= CameraRoadMatcher.ROAD_OFFSET_M
             CameraRoadMatcher.RoadMatch.DIFFERENT -> false
         }
@@ -580,7 +585,7 @@ class CameraMatchEngine(
             true -> true
             false -> false
             null -> !requireRoadName && run {
-                val maxOffset = if (hasBearing(camera)) 15.0 else CameraRoadMatcher.ROAD_OFFSET_M
+                val maxOffset = if (hasBearing(camera)) CameraRoadMatcher.ROUTE_VS_STREET_OFFSET_M else CameraRoadMatcher.ROAD_OFFSET_M
                 distanceM * kotlin.math.sin(Math.toRadians(angle.coerceAtMost(90.0))) <= maxOffset
             }
         }
